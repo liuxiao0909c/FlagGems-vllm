@@ -3185,6 +3185,7 @@ def histogram_4096_topk(
     output,
     lengths,
     k,
+    WARP_SIZE,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3204,7 +3205,7 @@ def histogram_4096_topk(
         VEC_SIZE=vec_size,
         BLOCK_SIZE=THREADS_PER_BLOCK,
         VECS_PER_THREAD=1,
-        num_warps=THREADS_PER_BLOCK // 32,
+        num_warps=THREADS_PER_BLOCK // WARP_SIZE,
     )
 
 

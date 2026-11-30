@@ -2833,7 +2833,7 @@ def persistent_topk(
     if num_rows > 32:
         if True:
             from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
-            histogram_4096_topk(logits, output, seq_lens, k)
+            histogram_4096_topk(logits, output, seq_lens, k, 64)
         elif max_seq_len > MBTOPK_THRESHOLD:
             _mbtopk_topk(logits, output, seq_lens, num_rows, stride, workspace, k)
         else:
