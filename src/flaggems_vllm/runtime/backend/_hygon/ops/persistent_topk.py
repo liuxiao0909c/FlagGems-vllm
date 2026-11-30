@@ -2831,7 +2831,10 @@ def persistent_topk(
     max_seq_len = min(logits.shape[1], actual_max)
 
     if num_rows > 32:
-        if max_seq_len > MBTOPK_THRESHOLD:
+        if True:
+            from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
+            histogram_4096_topk(logits, output, seq_lens, k)
+        elif max_seq_len > MBTOPK_THRESHOLD:
             _mbtopk_topk(logits, output, seq_lens, num_rows, stride, workspace, k)
         else:
             _per_row_cta_topk_wrapper[(num_rows,)](

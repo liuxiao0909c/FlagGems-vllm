@@ -3177,6 +3177,33 @@ def _histogram_4096_topk_wrapper(
         )
 
 
+def histogram_4096_topk(
+    logits,
+    output,
+    lengths,
+    k,
+):
+    num_rows = logits.size(0)
+    stride = logits.stride(0)
+    seq_lens = lengths.reshape(-1) if lengths.dim() == 2 else lengths
+    vec_size = 1
+    if stride % 4 == 0:
+        vec_size = 4
+    elif stride % 2 == 0:
+        vec_size = 2
+
+    _histogram_4096_topk_wrapper[(num_rows,)](
+        logits,
+        output,
+        seq_lens,
+        stride,
+        k,
+        VEC_SIZE=vec_size,
+        BLOCK_SIZE=THREADS_PER_BLOCK,
+        num_warps=THREADS_PER_BLOCK // 32,
+    )
+
+
 def persistent_topk(
     logits: torch.Tensor,
     lengths: torch.Tensor,
