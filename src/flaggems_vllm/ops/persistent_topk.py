@@ -2800,11 +2800,11 @@ def _histogram_4096_topk(
     TOPK: tl.constexpr,
     VEC_SIZE: tl.constexpr,  # 4
     BLOCK_SIZE: tl.constexpr,
+    VECS_PER_THREAD: tl.constexpr,  # 8
 ):
     HIST_BITS: tl.constexpr = 12
     HIST_BINS: tl.constexpr = 1 << HIST_BITS  # 4096
     LOAD_SIZE: tl.constexpr = BLOCK_SIZE * VEC_SIZE  # 4096
-    VECS_PER_THREAD: tl.constexpr = 8
     ELEMS_PER_THREAD: tl.constexpr = VECS_PER_THREAD * VEC_SIZE  # 32
     WARP_SIZE: tl.constexpr = 32
     NUM_WARPS: tl.constexpr = BLOCK_SIZE // WARP_SIZE  # 32
@@ -3144,6 +3144,7 @@ def _histogram_4096_topk_wrapper(
     TOPK: tl.constexpr,
     VEC_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
+    VECS_PER_THREAD: tl.constexpr,
 ):
     row_id = tl.program_id(0).to(tl.int64)
     length = tl.load(seq_lens + row_id)
@@ -3158,6 +3159,7 @@ def _histogram_4096_topk_wrapper(
             TOPK,
             VEC_SIZE,
             BLOCK_SIZE,
+            VECS_PER_THREAD,
         )
     else:
         # TODO: replace with non-short-path of filtered_topk_row in
@@ -3177,6 +3179,7 @@ def _histogram_4096_topk_wrapper(
         )
 
 
+# used by hygon
 def histogram_4096_topk(
     logits,
     output,
@@ -3200,6 +3203,7 @@ def histogram_4096_topk(
         k,
         VEC_SIZE=vec_size,
         BLOCK_SIZE=THREADS_PER_BLOCK,
+        VECS_PER_THREAD=1,
         num_warps=THREADS_PER_BLOCK // 32,
     )
 
@@ -3299,6 +3303,7 @@ def persistent_topk(
             k,
             VEC_SIZE=vec_size,
             BLOCK_SIZE=THREADS_PER_BLOCK,
+            VECS_PER_THREAD=8,
             num_warps=THREADS_PER_BLOCK // 32,
         )
         return
