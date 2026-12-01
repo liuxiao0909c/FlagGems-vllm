@@ -2235,8 +2235,20 @@ def persistent_topk(
     ), f"persistent_topk supports k=512, k=1024, or k=2048, got k={k}"
     actual_max = max_seq_len if max_seq_len is not None else logits.shape[1]
     max_seq_len = min(logits.shape[1], actual_max)
+    device = logits.device
+    # MUSA `_MusaDeviceProperties` only exposes a few fields (multi_processor_count
+    # etc.); shared-memory and thread limits come from the Triton MUSA driver.
+    triton_props = triton.runtime.driver.active.utils.get_device_properties(
+        device.index
+    )
+    max_smem_per_block = triton_props["max_shared_mem"]
 
     if num_rows > 32:
+        if max_smem_per_block >= 167968:
+            from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
+            histogram_4096_topk(logits, output, seq_lens, k, 32, 8)
+            return
+
         _per_row_cta_topk_wrapper[(num_rows,)](
             logits,
             output,
@@ -2253,15 +2265,8 @@ def persistent_topk(
         )
         return
 
-    device = logits.device
-    # MUSA `_MusaDeviceProperties` only exposes a few fields (multi_processor_count
-    # etc.); shared-memory and thread limits come from the Triton MUSA driver.
     device_props = torch_device_fn.get_device_properties(device.index)
     num_sms = device_props.multi_processor_count
-    triton_props = triton.runtime.driver.active.utils.get_device_properties(
-        device.index
-    )
-    max_smem_per_block = triton_props["max_shared_mem"]
     # v0.2: shared-memory budget tiers by num_rows bucket. The generic 36KB/48KB
     # caps for small batches force cpg=32 / chunk=8192 / ng=1 (single sequential
     # group) on MTT S5000; the full budget gives cpg=8 / chunk=32768 with
