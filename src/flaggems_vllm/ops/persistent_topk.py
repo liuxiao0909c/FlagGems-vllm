@@ -2744,6 +2744,7 @@ def _histogram_4096_scatter(
     HIST_BITS: tl.constexpr,
     TOPK: tl.constexpr,
 ):
+    return
     bins = _extract_coarse_bin_N(vecs0, HIST_BITS)
     gt_mask = mask & (bins > thr_bin)
     gt_pos = tl.atomic_add(
@@ -2801,6 +2802,8 @@ def _histogram_4096_topk(
     VEC_SIZE: tl.constexpr,  # 4
     BLOCK_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,  # 8
+    USE_GM_HISTOGRAM: tl.constexpr,
+    gm_histogram,
 ):
     HIST_BITS: tl.constexpr = 12
     HIST_BINS: tl.constexpr = 1 << HIST_BITS  # 4096
@@ -2829,17 +2832,28 @@ def _histogram_4096_topk(
     s_equal_count_ptr = tle.gpu.local_ptr(s_scalar, (2,))
     s_counter_gt_ptr = tle.gpu.local_ptr(s_scalar, (3,))
     s_counter_eq_ptr = tle.gpu.local_ptr(s_scalar, (4,))
-    s_histogram = tle.gpu.alloc(
-        [HIST_BINS],
-        dtype=tl.uint32,
-        layout=None,
-        scope=tle.gpu.smem,
-        nv_mma_shared_layout=False,
-    )
-    s_histogram_ptr = tle.gpu.local_ptr(s_histogram, (0,))
-    # reuse histogram
-    tl.static_assert(TIE_CAPACITY <= HIST_BINS, "TIE_CAPACITY overflow")
-    s_tie_idx_ptr = s_histogram_ptr
+    if USE_GM_HISTOGRAM:
+        s_histogram_ptr = gm_histogram
+        s_tie_idx = tle.gpu.alloc(
+            [TIE_CAPACITY],
+            dtype=tl.uint32,
+            layout=None,
+            scope=tle.gpu.smem,
+            nv_mma_shared_layout=False,
+        )
+        s_tie_idx_ptr = tle.gpu.local_ptr(s_tie_idx, (0,))
+    else:
+        s_histogram = tle.gpu.alloc(
+            [HIST_BINS],
+            dtype=tl.uint32,
+            layout=None,
+            scope=tle.gpu.smem,
+            nv_mma_shared_layout=False,
+        )
+        s_histogram_ptr = tle.gpu.local_ptr(s_histogram, (0,))
+        # reuse histogram
+        tl.static_assert(TIE_CAPACITY <= HIST_BINS, "TIE_CAPACITY overflow")
+        s_tie_idx_ptr = s_histogram_ptr
     s_tie_score = tle.gpu.alloc(
         [TIE_CAPACITY],
         dtype=tl.float32,
@@ -2894,114 +2908,116 @@ def _histogram_4096_topk(
         )
     tl.debug_barrier()
 
-    orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
-    orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1)
-    orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2)
-    orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3)
-    local_sum = orig0 + orig1 + orig2 + orig3
-    warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
-    warp_inc = tl.cumsum(
-        local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
-    )
-    warps = tl.arange(0, NUM_WARPS)
-    lanes = tl.arange(0, WARP_SIZE)
-    val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
-    prefix = tl.sum(val, axis=-1)
-    prefix = (prefix[:, None] + warp_inc).reshape(BLOCK_SIZE) - local_sum
-    # find threshold - scan 4 bins, accumulate prefix
-    prefix += orig0
-    above = length - prefix
-    mask = (above < TOPK) & (above + orig0 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE, mask)
-    tl.store(s_above_count_ptr + zeros, above, mask)
-    tl.store(s_equal_count_ptr + zeros, orig0, mask)
-    prefix += orig1
-    above = length - prefix
-    mask = (above < TOPK) & (above + orig1 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1, mask)
-    tl.store(s_above_count_ptr + zeros, above, mask)
-    tl.store(s_equal_count_ptr + zeros, orig1, mask)
-    prefix += orig2
-    above = length - prefix
-    mask = (above < TOPK) & (above + orig2 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask)
-    tl.store(s_above_count_ptr + zeros, above, mask)
-    tl.store(s_equal_count_ptr + zeros, orig2, mask)
-    prefix += orig3
-    above = length - prefix
-    mask = (above < TOPK) & (above + orig3 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask)
-    tl.store(s_above_count_ptr + zeros, above, mask)
-    tl.store(s_equal_count_ptr + zeros, orig3, mask)
-    tl.debug_barrier()
+    #orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
+    #orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1)
+    #orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2)
+    #orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3)
+    #local_sum = orig0 + orig1 + orig2 + orig3
+    #warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
+    #warp_inc = tl.cumsum(
+    #    local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
+    #)
+    #warps = tl.arange(0, NUM_WARPS)
+    #lanes = tl.arange(0, WARP_SIZE)
+    #val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
+    #prefix = tl.sum(val, axis=-1)
+    #prefix = (prefix[:, None] + warp_inc).reshape(BLOCK_SIZE) - local_sum
+    ## find threshold - scan 4 bins, accumulate prefix
+    #prefix += orig0
+    #above = length - prefix
+    #mask = (above < TOPK) & (above + orig0 >= TOPK)
+    #tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE, mask)
+    #tl.store(s_above_count_ptr + zeros, above, mask)
+    #tl.store(s_equal_count_ptr + zeros, orig0, mask)
+    #prefix += orig1
+    #above = length - prefix
+    #mask = (above < TOPK) & (above + orig1 >= TOPK)
+    #tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1, mask)
+    #tl.store(s_above_count_ptr + zeros, above, mask)
+    #tl.store(s_equal_count_ptr + zeros, orig1, mask)
+    #prefix += orig2
+    #above = length - prefix
+    #mask = (above < TOPK) & (above + orig2 >= TOPK)
+    #tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask)
+    #tl.store(s_above_count_ptr + zeros, above, mask)
+    #tl.store(s_equal_count_ptr + zeros, orig2, mask)
+    #prefix += orig3
+    #above = length - prefix
+    #mask = (above < TOPK) & (above + orig3 >= TOPK)
+    #tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask)
+    #tl.store(s_above_count_ptr + zeros, above, mask)
+    #tl.store(s_equal_count_ptr + zeros, orig3, mask)
+    #tl.debug_barrier()
 
     thr_bin = tl.load(s_bin_ptr)
     num_above = tl.load(s_above_count_ptr)
     num_equal = tl.load(s_equal_count_ptr)
     need_tie = num_equal + num_above > TOPK
     if need_tie & (num_equal > TOPK):
-        # TODO: call exact_topk_refine_registers first as
-        # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh#L638
-        _exact_topk_rescan(
-            row_input,
-            row_output,
-            length,
-            s_histogram_ptr,
-            HIST_BINS,
-            0,  # initial_prefix
-            TOPK,  # initial_remaining
-            0,  # START_ROUND
-            0,  # FINAL_CANDIDATE_CAPACITY
-            0,  # START_SHIFT_BIT
-            0,  # START_DIGIT_BIT
-            0,  # START_PREFIX_MASK
-            TOPK,
-            VEC_SIZE,
-            BLOCK_SIZE,
-        )
         return
+    #    # TODO: call exact_topk_refine_registers first as
+    #    # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh#L638
+    #    _exact_topk_rescan(
+    #        row_input,
+    #        row_output,
+    #        length,
+    #        s_histogram_ptr,
+    #        HIST_BINS,
+    #        0,  # initial_prefix
+    #        TOPK,  # initial_remaining
+    #        0,  # START_ROUND
+    #        0,  # FINAL_CANDIDATE_CAPACITY
+    #        0,  # START_SHIFT_BIT
+    #        0,  # START_DIGIT_BIT
+    #        0,  # START_PREFIX_MASK
+    #        TOPK,
+    #        VEC_SIZE,
+    #        BLOCK_SIZE,
+    #    )
+    #    return
 
-    for i in range(vec_cnt):
-        vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
-        x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
-        _histogram_4096_scatter(
-            x,
-            vec_offs,
-            tl.full([LOAD_SIZE], 1, dtype=tl.int1),
-            zeros_vec,
-            row_output,
-            s_counter_gt_ptr,
-            s_counter_eq_ptr,
-            s_tie_idx_ptr,
-            s_tie_score_ptr,
-            thr_bin,
-            num_above,
-            need_tie,
-            HIST_BITS,
-            TOPK,
-        )
-    for i in range(tail_cnt):
-        tail_offs = LOAD_SIZE * vec_cnt + tl.arange(0, BLOCK_SIZE) + BLOCK_SIZE * i
-        x = tl.load(
-            s_cache_ptr + tail_offs, mask=tail_offs < length, other=float("-inf")
-        ).to(tl.float32, bitcast=True)
-        _histogram_4096_scatter(
-            x,
-            tail_offs,
-            tail_offs < length,
-            zeros,
-            row_output,
-            s_counter_gt_ptr,
-            s_counter_eq_ptr,
-            s_tie_idx_ptr,
-            s_tie_score_ptr,
-            thr_bin,
-            num_above,
-            need_tie,
-            HIST_BITS,
-            TOPK,
-        )
+    #for i in range(vec_cnt):
+    #    vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
+    #    x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
+    #    _histogram_4096_scatter(
+    #        x,
+    #        vec_offs,
+    #        tl.full([LOAD_SIZE], 1, dtype=tl.int1),
+    #        zeros_vec,
+    #        row_output,
+    #        s_counter_gt_ptr,
+    #        s_counter_eq_ptr,
+    #        s_tie_idx_ptr,
+    #        s_tie_score_ptr,
+    #        thr_bin,
+    #        num_above,
+    #        need_tie,
+    #        HIST_BITS,
+    #        TOPK,
+    #    )
+    #for i in range(tail_cnt):
+    #    tail_offs = LOAD_SIZE * vec_cnt + tl.arange(0, BLOCK_SIZE) + BLOCK_SIZE * i
+    #    x = tl.load(
+    #        s_cache_ptr + tail_offs, mask=tail_offs < length, other=float("-inf")
+    #    ).to(tl.float32, bitcast=True)
+    #    _histogram_4096_scatter(
+    #        x,
+    #        tail_offs,
+    #        tail_offs < length,
+    #        zeros,
+    #        row_output,
+    #        s_counter_gt_ptr,
+    #        s_counter_eq_ptr,
+    #        s_tie_idx_ptr,
+    #        s_tie_score_ptr,
+    #        thr_bin,
+    #        num_above,
+    #        need_tie,
+    #        HIST_BITS,
+    #        TOPK,
+    #    )
 
+    return
     if not need_tie:
         return
     tl.debug_barrier()
@@ -3145,6 +3161,8 @@ def _histogram_4096_topk_wrapper(
     VEC_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,
+    USE_GM_HISTOGRAM: tl.constexpr,
+    gm_histogram,
 ):
     row_id = tl.program_id(0).to(tl.int64)
     length = tl.load(seq_lens + row_id)
@@ -3152,6 +3170,8 @@ def _histogram_4096_topk_wrapper(
         # Short path
         row_input = tl.multiple_of(logits + row_id * stride, VEC_SIZE * 4)  # float-n
         row_output = output + row_id * TOPK
+        if USE_GM_HISTOGRAM:
+            gm_histogram = gm_histogram + row_id * 4096
         _histogram_4096_topk(
             row_input,
             row_output,
@@ -3160,6 +3180,8 @@ def _histogram_4096_topk_wrapper(
             VEC_SIZE,
             BLOCK_SIZE,
             VECS_PER_THREAD,
+            USE_GM_HISTOGRAM,
+            gm_histogram,
         )
     else:
         # TODO: replace with non-short-path of filtered_topk_row in
@@ -3186,6 +3208,7 @@ def histogram_4096_topk(
     lengths,
     k,
     WARP_SIZE,
+    workspace,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3196,6 +3219,11 @@ def histogram_4096_topk(
     elif stride % 2 == 0:
         vec_size = 2
 
+    workspace_int32 = workspace.view(torch.int32)
+    if workspace_int32.numel() >= num_rows * 4096:
+        gm_histogram = workspace_int32[:num_rows * 4096]
+    else:
+        gm_histogram = torch.empty([num_rows * 4096], dtype=torch.int32, device=logits.device)
     _histogram_4096_topk_wrapper[(num_rows,)](
         logits,
         output,
@@ -3205,6 +3233,94 @@ def histogram_4096_topk(
         VEC_SIZE=vec_size,
         BLOCK_SIZE=THREADS_PER_BLOCK,
         VECS_PER_THREAD=1,
+        USE_GM_HISTOGRAM=True,
+        gm_histogram=gm_histogram,
+        num_warps=THREADS_PER_BLOCK // WARP_SIZE,
+    )
+
+
+@triton.jit
+def _exact_topk_rescan_wrapper(
+    logits,
+    output,
+    seq_lens,
+    stride,
+    TOPK: tl.constexpr,
+    VEC_SIZE: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
+):
+    row_id = tl.program_id(0).to(tl.int64)
+    length = tl.load(seq_lens + row_id)
+    if length <= 8192:
+        row_input = tl.multiple_of(logits + row_id * stride, VEC_SIZE * 4)  # float-n
+        row_output = output + row_id * TOPK
+        smem = tle.gpu.alloc(
+            [4096],
+            dtype=tl.uint32,
+            layout=None,
+            scope=tle.gpu.smem,
+            nv_mma_shared_layout=False,
+        )
+        smem_ptr = tle.gpu.local_ptr(smem, (0,))
+        _exact_topk_rescan(
+            row_input,
+            row_output,
+            length,
+            smem_ptr,
+            4096,
+            0,  # initial_prefix
+            TOPK,  # initial_remaining
+            0,  # START_ROUND
+            0,  # FINAL_CANDIDATE_CAPACITY
+            0,  # START_SHIFT_BIT
+            0,  # START_DIGIT_BIT
+            0,  # START_PREFIX_MASK
+            TOPK,
+            VEC_SIZE,
+            BLOCK_SIZE,
+        )
+    else:
+        # TODO: replace with non-short-path of filtered_topk_row in
+        # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/persistent_topk.cuh#L804
+        _per_row_cta_topk_wrapper(
+            logits,
+            output,
+            seq_lens,
+            1,  # next_n
+            stride,  # stride_xm
+            1,  # stride_xn
+            stride,  # vocab_size
+            TOPK=TOPK,
+            TOPKP=TOPK,
+            BLOCK_SIZE=BLOCK_SIZE,
+            USE_RADIX_FINAL=True,
+        )
+
+
+def exact_topk_rescan(
+    logits,
+    output,
+    lengths,
+    k,
+    WARP_SIZE,
+):
+    num_rows = logits.size(0)
+    stride = logits.stride(0)
+    seq_lens = lengths.reshape(-1) if lengths.dim() == 2 else lengths
+    vec_size = 1
+    if stride % 4 == 0:
+        vec_size = 4
+    elif stride % 2 == 0:
+        vec_size = 2
+
+    _exact_topk_rescan_wrapper[(num_rows,)](
+        logits,
+        output,
+        seq_lens,
+        stride,
+        k,
+        VEC_SIZE=vec_size,
+        BLOCK_SIZE=THREADS_PER_BLOCK,
         num_warps=THREADS_PER_BLOCK // WARP_SIZE,
     )
 
@@ -3305,6 +3421,8 @@ def persistent_topk(
             VEC_SIZE=vec_size,
             BLOCK_SIZE=THREADS_PER_BLOCK,
             VECS_PER_THREAD=8,
+            USE_GM_HISTOGRAM=False,
+            gm_histogram=None,
             num_warps=THREADS_PER_BLOCK // 32,
         )
         return

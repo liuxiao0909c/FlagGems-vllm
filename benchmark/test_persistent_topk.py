@@ -43,6 +43,9 @@ K = 512
 WORKSPACE_BYTES = 1 << 20
 
 _HOMO_SHAPES = [
+    (125, 4096, 65536, 65536),
+]
+_HOMO_SHAPES1 = [
     # DeepSeek-V4.1-Flash, 1k context, ratio 1
     (67, 1044, 65536, 65536),
     (128, 1044, 65536, 65536),

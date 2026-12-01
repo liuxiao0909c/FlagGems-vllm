@@ -1,0 +1,611 @@
+{
+  "persistent_topk": {
+    "details": [
+      {
+        "op_name": "persistent_topk",
+        "dtype": "torch.float32",
+        "mode": "kernel",
+        "level": "core",
+        "result": [
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                67,
+                65536
+              ],
+              [
+                67
+              ],
+              [
+                67,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.018400000408291817,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 2.0215906064781746,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                128,
+                65536
+              ],
+              [
+                128
+              ],
+              [
+                128,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.03200000151991844,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.2148543443948148,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                256,
+                65536
+              ],
+              [
+                256
+              ],
+              [
+                256,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.05584000051021576,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.9591417451175869,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                508,
+                65536
+              ],
+              [
+                508
+              ],
+              [
+                508,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.09167999774217606,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.9029767287347242,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                67,
+                32768
+              ],
+              [
+                67
+              ],
+              [
+                67,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.015838999301195145,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 2.3572896051660046,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                128,
+                32768
+              ],
+              [
+                128
+              ],
+              [
+                128,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.023360000923275948,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.6402389437163956,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                256,
+                32768
+              ],
+              [
+                256
+              ],
+              [
+                256,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.041439998894929886,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.2688127921861279,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                508,
+                32768
+              ],
+              [
+                508
+              ],
+              [
+                508,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.06863900274038315,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.1775687790263099,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                16,
+                65536
+              ],
+              [
+                16
+              ],
+              [
+                16,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.0737600028514862,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.510314209390251,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                125,
+                65536
+              ],
+              [
+                125
+              ],
+              [
+                125,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.07231999933719635,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.2990163602962553,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                48,
+                32768
+              ],
+              [
+                48
+              ],
+              [
+                48,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.023520000278949738,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.8102427858375425,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                120,
+                32768
+              ],
+              [
+                120
+              ],
+              [
+                120,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.04255999997258186,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.460468334884377,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                3,
+                65536
+              ],
+              [
+                3
+              ],
+              [
+                3,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              65536
+            ],
+            "latency_base": null,
+            "latency": 0.10895899683237076,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.2795624864205912,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                5,
+                32768
+              ],
+              [
+                5
+              ],
+              [
+                5,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32768
+            ],
+            "latency_base": null,
+            "latency": 0.06207999959588051,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.7304226018607757,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                12,
+                262144
+              ],
+              [
+                12
+              ],
+              [
+                12,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              4105
+            ],
+            "latency_base": null,
+            "latency": 0.06111999973654747,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.7009859423524236,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                24,
+                262144
+              ],
+              [
+                24
+              ],
+              [
+                24,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              4108
+            ],
+            "latency_base": null,
+            "latency": 0.06015999987721443,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 0.736884467912677,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                10,
+                262144
+              ],
+              [
+                10
+              ],
+              [
+                10,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              1055
+            ],
+            "latency_base": null,
+            "latency": 0.03200000151991844,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.0432306249417178,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          },
+          {
+            "legacy_shape": null,
+            "shape_detail": [
+              [
+                1,
+                262144
+              ],
+              [
+                1
+              ],
+              [
+                1,
+                512
+              ],
+              [
+                1048576
+              ],
+              512,
+              32773
+            ],
+            "latency_base": null,
+            "latency": 0.10688000172376633,
+            "gbps_base": null,
+            "gbps": null,
+            "speedup": null,
+            "accuracy": null,
+            "tflops": null,
+            "utilization": null,
+            "compared_speedup": 1.3005269591120159,
+            "base_miss_reason": null,
+            "time_share": null,
+            "error_msg": null
+          }
+        ]
+      }
+    ],
+    "result": "passed",
+    "test_case": "benchmark/test_persistent_topk.py::test_persistent_topk",
+    "reason": null
+  }
+}
