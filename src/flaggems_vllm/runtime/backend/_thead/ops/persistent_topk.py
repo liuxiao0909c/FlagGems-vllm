@@ -2253,6 +2253,9 @@ def persistent_topk(
     ), f"persistent_topk supports k=512, k=1024, or k=2048, got k={k}"
     actual_max = max_seq_len if max_seq_len is not None else logits.shape[1]
     max_seq_len = min(logits.shape[1], actual_max)
+    device = logits.device
+    device_props = torch.cuda.get_device_properties(device.index)
+    max_smem_per_block = device_props.shared_memory_per_block_optin
 
     # PPU routing: persistent kernel (multi-CTA cooperative radix + decode/
     # medium single-CTA) for num_rows <= 32, per-row single-CTA kernel
@@ -2263,6 +2266,11 @@ def persistent_topk(
     # visibility limitation; see 2026_08_25_persistent_topk_ppu_v0_2_log.md
     # for the analysis and platform limitation notes.
     if num_rows > 32:
+        if max_smem_per_block >= 167968:
+            from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
+            histogram_4096_topk(logits, output, seq_lens, k, 32, 8)
+            return
+
         _per_row_cta_topk_wrapper[(num_rows,)](
             logits,
             output,
@@ -2279,10 +2287,7 @@ def persistent_topk(
         )
         return
 
-    device = logits.device
-    device_props = torch.cuda.get_device_properties(device.index)
     num_sms = device_props.multi_processor_count
-    max_smem_per_block = device_props.shared_memory_per_block_optin
     # PPU smem-tier experiment (2026-09-02): the generic rows<=4 cap of
     # SMEM_MEDIUM (35KB -> cpg=32) is suboptimal on PPU-ZW810E — a 32-CTA
     # group's barrier wait (double barrier needs all 32 to arrive) costs
