@@ -2245,8 +2245,8 @@ def persistent_topk(
 
     if num_rows > 32:
         if max_smem_per_block >= 167968:
-            from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
-            histogram_4096_topk(logits, output, seq_lens, k, 32, 8)
+            from flaggems_vllm.ops.persistent_topk import launch_histogram_4096_topk
+            launch_histogram_4096_topk(logits, seq_lens, output, k, 32, 8)
             return
 
         _per_row_cta_topk_wrapper[(num_rows,)](
@@ -2267,6 +2267,21 @@ def persistent_topk(
 
     device_props = torch_device_fn.get_device_properties(device.index)
     num_sms = device_props.multi_processor_count
+    from flaggems_vllm.ops.persistent_topk import launch_persistent_topk
+    launch_persistent_topk(
+        logits,
+        seq_lens,
+        output,
+        workspace,
+        k,
+        max_seq_len,
+        num_sms,
+        max_smem_per_block,
+        MAX_THREADS_PER_BLOCK,
+        SMEM_TIER_LE4,
+        SMEM_TIER_LE8,
+    )
+    return
     # v0.2: shared-memory budget tiers by num_rows bucket. The generic 36KB/48KB
     # caps for small batches force cpg=32 / chunk=8192 / ng=1 (single sequential
     # group) on MTT S5000; the full budget gives cpg=8 / chunk=32768 with

@@ -2834,8 +2834,8 @@ def persistent_topk(
 
     if num_rows > 32:
         if device_props.shared_memory_per_block >= 53280:
-            from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
-            histogram_4096_topk(logits, output, seq_lens, k, 64, 1)
+            from flaggems_vllm.ops.persistent_topk import launch_histogram_4096_topk
+            launch_histogram_4096_topk(logits, seq_lens, output, k, 64, 1)
         elif max_seq_len > MBTOPK_THRESHOLD:
             _mbtopk_topk(logits, output, seq_lens, num_rows, stride, workspace, k)
         else:
