@@ -2829,9 +2829,11 @@ def persistent_topk(
     ), f"persistent_topk supports k=512, k=1024, or k=2048, got k={k}"
     actual_max = max_seq_len if max_seq_len is not None else logits.shape[1]
     max_seq_len = min(logits.shape[1], actual_max)
+    device = logits.device
+    device_props = torch.cuda.get_device_properties(device.index)
 
     if num_rows > 32:
-        if True:
+        if device_props.shared_memory_per_block >= 53280:
             from flaggems_vllm.ops.persistent_topk import histogram_4096_topk
             histogram_4096_topk(logits, output, seq_lens, k, 64, 1)
         elif max_seq_len > MBTOPK_THRESHOLD:
@@ -2853,8 +2855,6 @@ def persistent_topk(
             )
         return
 
-    device = logits.device
-    device_props = torch.cuda.get_device_properties(device.index)
     num_sms = device_props.multi_processor_count
     # v0.3: radix re-reads from global (no smem chunk cache), so CHUNK_SIZE is
     # no longer smem-bound. It now only partitions one row among CTAs: larger
