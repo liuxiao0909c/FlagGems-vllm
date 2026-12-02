@@ -2841,7 +2841,7 @@ def persistent_topk(
                 output,
                 k,
                 VECS_PER_THREAD=1,
-                BLOCK_SIZE=THREADS_PER_BLOCK,
+                BLOCK_SIZE=1024,
                 WARP_SIZE=64,
             )
         elif max_seq_len > MBTOPK_THRESHOLD:
