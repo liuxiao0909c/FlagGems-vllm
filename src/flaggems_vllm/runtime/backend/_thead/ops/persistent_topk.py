@@ -2268,7 +2268,14 @@ def persistent_topk(
     if num_rows > 32:
         if max_smem_per_block >= 167968:
             from flaggems_vllm.ops.persistent_topk import launch_histogram_4096_topk
-            launch_histogram_4096_topk(logits, seq_lens, output, k, 32, 8)
+            launch_histogram_4096_topk(
+                logits,
+                seq_lens,
+                output,
+                k,
+                VECS_PER_THREAD=8,
+                BLOCK_SIZE=THREADS_PER_BLOCK,
+                WARP_SIZE=32,
             return
 
         _per_row_cta_topk_wrapper[(num_rows,)](

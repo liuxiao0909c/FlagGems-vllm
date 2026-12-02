@@ -3143,12 +3143,12 @@ def _histogram_4096_topk_wrapper(
     stride,
     TOPK: tl.constexpr,
     VEC_SIZE: tl.constexpr,
-    BLOCK_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
 ):
     row_id = tl.program_id(0).to(tl.int64)
     length = tl.load(seq_lens + row_id)
-    if length <= 32768:
+    if length <= VEC_SIZE * VECS_PER_THREAD * BLOCK_SIZE:
         # Short path
         row_input = tl.multiple_of(logits + row_id * stride, VEC_SIZE * 4)  # float-n
         row_output = output + row_id * TOPK
@@ -3185,8 +3185,9 @@ def launch_histogram_4096_topk(
     seq_lens,
     output,
     k,
-    WARP_SIZE,
     VECS_PER_THREAD,
+    BLOCK_SIZE,
+    WARP_SIZE,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3203,9 +3204,9 @@ def launch_histogram_4096_topk(
         stride,
         k,
         VEC_SIZE=vec_size,
-        BLOCK_SIZE=THREADS_PER_BLOCK,
         VECS_PER_THREAD=VECS_PER_THREAD,
-        num_warps=THREADS_PER_BLOCK // WARP_SIZE,
+        BLOCK_SIZE=BLOCK_SIZE,
+        num_warps=BLOCK_SIZE // WARP_SIZE,
     )
 
 
@@ -3221,6 +3222,8 @@ def launch_persistent_topk(
     max_threads_per_block,
     ROW4_THRESHOLD,
     ROW8_THRESHOLD,
+    BLOCK_SIZE,
+    WARP_SIZE,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3240,7 +3243,7 @@ def launch_persistent_topk(
         vec_size = 2
 
     max_chunk_elements = (max_chunk_elements // vec_size) * vec_size
-    min_chunk = vec_size * THREADS_PER_BLOCK
+    min_chunk = vec_size * BLOCK_SIZE
     max_chunk_elements = max(max_chunk_elements, min_chunk)
     max_chunk_elements = triton.next_power_of_2(max_chunk_elements)
 
@@ -3267,7 +3270,7 @@ def launch_persistent_topk(
     needs_cooperative = max_seq_len > RADIX_THRESHOLD
     if not needs_cooperative:
         ctas_per_group = 1
-    occupancy = max(1, max_threads_per_block // THREADS_PER_BLOCK)  # 1
+    occupancy = max(1, max_threads_per_block // BLOCK_SIZE)  # 1
     hw_resident_cap = num_sms * occupancy
     max_resident_ctas = hw_resident_cap
     if needs_cooperative:
@@ -3315,8 +3318,8 @@ def launch_persistent_topk(
         g_histogram,
         g_state,
         VEC_SIZE=vec_size,
-        BLOCK_SIZE=THREADS_PER_BLOCK,
-        num_warps=THREADS_PER_BLOCK // 32,
+        BLOCK_SIZE=BLOCK_SIZE,
+        num_warps=BLOCK_SIZE // WARP_SIZE,
     )
 
 
@@ -3401,22 +3404,14 @@ def persistent_topk(
         return
 
     if num_rows > 32 and max_smem_per_block >= 167968:
-        vec_size = 1
-        if stride % 4 == 0:
-            vec_size = 4
-        elif stride % 2 == 0:
-            vec_size = 2
-
-        _histogram_4096_topk_wrapper[(num_rows,)](
+        launch_histogram_4096_topk(
             logits,
-            output,
             seq_lens,
-            stride,
+            output,
             k,
-            VEC_SIZE=vec_size,
-            BLOCK_SIZE=THREADS_PER_BLOCK,
             VECS_PER_THREAD=8,
-            num_warps=THREADS_PER_BLOCK // 32,
+            BLOCK_SIZE=THREADS_PER_BLOCK,
+            WARP_SIZE=32,
         )
         return
 
@@ -3452,7 +3447,10 @@ def persistent_topk(
         max_smem_per_block,
         device_props.max_threads_per_block,
         SMEM_MEDIUM,
-        48 * 1024)
+        48 * 1024,
+        BLOCK_SIZE=THREADS_PER_BLOCK,
+        WARP_SIZE=32,
+    )
     return
     if num_rows <= 4:
         effective_max_smem = min(max_smem_per_block, SMEM_MEDIUM)
