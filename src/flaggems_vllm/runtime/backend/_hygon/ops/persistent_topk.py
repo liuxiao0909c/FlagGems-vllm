@@ -3599,22 +3599,6 @@ def _histogram_4096_topk_wrapper(
             TIE_CAPACITY,  # FINAL_SORT_ITEMS,
             True,  # HAS_TLE
         )
-    else:
-        # TODO: replace with non-short-path of filtered_topk_row in
-        # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/persistent_topk.cuh#L804
-        _per_row_cta_topk_wrapper(
-            logits,
-            output,
-            seq_lens,
-            1,  # next_n
-            stride,  # stride_xm
-            1,  # stride_xn
-            stride,  # vocab_size
-            TOPK=TOPK,
-            TOPKP=TOPK,
-            BLOCK_SIZE=BLOCK_SIZE,
-            USE_RADIX_FINAL=True,
-        )
 
 
 def persistent_topk(
@@ -3678,7 +3662,7 @@ def persistent_topk(
             if workspace_i32.numel() >= num_rows * 4096:
                 g_histogram = workspace_i32[:num_rows * 4096]
             else:
-                g_histogram = torch.empty([num_rows * 4096], torch.uint32, device=logits.device)
+                g_histogram = torch.empty([num_rows * 4096], dtype=torch.uint32, device=logits.device)
             _histogram_4096_topk_wrapper[(num_rows,)](
                 logits,
                 output,
