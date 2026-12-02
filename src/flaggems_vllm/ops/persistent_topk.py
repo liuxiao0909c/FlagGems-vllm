@@ -854,8 +854,9 @@ def _histogram_medium_topk(
     TOPK: tl.constexpr,
     VEC_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,  # 1024
+    MAX_BUFFERED_ITEMS: tl.constexpr,  # 4096
 ):
-    MAX_BUFFERED_ITEMS: tl.constexpr = 4096
+    #MAX_BUFFERED_ITEMS: tl.constexpr = 4096
     LOAD_SIZE: tl.constexpr = BLOCK_SIZE * VEC_SIZE  # 4096
     HIST_BINS: tl.constexpr = 1024
     MEDIUM_HIST_BYTES: tl.constexpr = (HIST_BINS + 1) * 4  # 4100
@@ -1289,6 +1290,8 @@ def triton_persistent_topk_kernel(
     g_state_ptr,
     VEC_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
+    MAX_BUFFERED_ITEMS: tl.constexpr,
+    SMEM_MEDIUM_QUAD_C: tl.constexpr,
 ):
     RADIX_THRESHOLD: tl.constexpr = 32768
     RADIX: tl.constexpr = 256
@@ -1327,7 +1330,7 @@ def triton_persistent_topk_kernel(
     # decode paths, mirroring vLLM's single extern __shared__ buffer. Size it
     # to fit the larger of the large-path chunk and the medium/decode layout.
     # 16384 = next_power_of_2(SMEM_MEDIUM // 4 = 8992); alloc requires pow2.
-    SMEM_MEDIUM_QUAD_C: tl.constexpr = 16384
+    #SMEM_MEDIUM_QUAD_C: tl.constexpr = 16384
     ordered_size: tl.constexpr = max(CHUNK_SIZE, SMEM_MEDIUM_QUAD_C)
     shared_ordered = tle.gpu.alloc(
         [ordered_size],
@@ -1394,6 +1397,7 @@ def triton_persistent_topk_kernel(
                             TOPK,
                             VEC_SIZE,
                             BLOCK_SIZE,
+                            MAX_BUFFERED_ITEMS,
                         )
             else:
                 my_chunk_start = cta_in_group * CHUNK_SIZE
@@ -3247,9 +3251,21 @@ def launch_persistent_topk(
     max_threads_per_block,
     BLOCK_SIZE,
     WARP_SIZE,
+    MAX_BUFFERED_ITEMS,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
+
+    def get_smem_medium():
+        # refer to  _histogram_medium_topk
+        HIST_BINS = 1024
+        MEDIUM_HIST_BYTES = (HIST_BINS + 1) * 4  # 4100
+        MEDIUM_SCALARS_BYTES = 5 * 4  # 20
+        MEDIUM_HEADER_BYTES = (MEDIUM_HIST_BYTES + MEDIUM_SCALARS_BYTES + 127) // 128 * 128  # 4224
+        return triton.next_power_of_2(MEDIUM_HEADER_BYTES // 4 + 2 * MAX_BUFFERED_ITEMS)
+
+    SMEM_MEDIUM_QUAD_C = get_smem_medium()
+    SMEM_MEDIUM = SMEM_MEDIUM_QUAD_C * 4
 
     if num_rows <= 4:
         effective_max_smem = min(max_smem_per_block, SMEM_MEDIUM)
@@ -3342,6 +3358,8 @@ def launch_persistent_topk(
         g_state,
         VEC_SIZE=vec_size,
         BLOCK_SIZE=BLOCK_SIZE,
+        MAX_BUFFERED_ITEMS=MAX_BUFFERED_ITEMS,
+        SMEM_MEDIUM_QUAD_C=SMEM_MEDIUM_QUAD_C,
         num_warps=BLOCK_SIZE // WARP_SIZE,
     )
 
@@ -3465,4 +3483,5 @@ def persistent_topk(
         device_props.max_threads_per_block,
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
+        MAX_BUFFERED_ITEMS=4096,
     )

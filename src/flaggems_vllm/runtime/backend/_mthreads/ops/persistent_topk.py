@@ -119,4 +119,5 @@ def persistent_topk(
         MAX_THREADS_PER_BLOCK,
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
+        MAX_BUFFERED_ITEMS=4096,
     )

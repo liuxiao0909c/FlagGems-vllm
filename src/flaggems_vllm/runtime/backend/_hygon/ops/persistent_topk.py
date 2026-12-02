@@ -3704,6 +3704,23 @@ def persistent_topk(
             )
         return
 
+    from flaggems_vllm.ops.persistent_topk import launch_persistent_topk
+    launch_persistent_topk(
+        logits,
+        seq_lens,
+        output,
+        workspace,
+        k,
+        max_seq_len,
+        device_props.multi_processor_count,
+        device_props.shared_memory_per_block,
+        device_props.max_threads_per_block,
+        BLOCK_SIZE=1024,
+        WARP_SIZE=64,
+        MAX_BUFFERED_ITEMS=2048,
+    )
+    return
+
     num_sms = device_props.multi_processor_count
     # v0.3: radix re-reads from global (no smem chunk cache), so CHUNK_SIZE is
     # no longer smem-bound. It now only partitions one row among CTAs: larger
