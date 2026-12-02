@@ -3179,7 +3179,6 @@ def _histogram_4096_topk_wrapper(
         )
 
 
-# used by hygon, thead and mthreads
 def launch_histogram_4096_topk(
     logits,
     seq_lens,
@@ -3206,6 +3205,32 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
+        num_warps=BLOCK_SIZE // WARP_SIZE,
+    )
+
+
+def launch_per_row_cta_topk(
+    logits,
+    seq_lens,
+    output,
+    k,
+    BLOCK_SIZE,
+    WARP_SIZE,
+):
+    num_rows = logits.size(0)
+    stride = logits.stride(0)
+    _per_row_cta_topk_wrapper[(num_rows,)](
+        logits,
+        output,
+        seq_lens,
+        1,  # next_n
+        stride,  # stride_xm
+        1,  # stride_xn
+        stride,  # vocab_size
+        TOPK=k,
+        TOPKP=max(k, 2048),
+        BLOCK_SIZE=BLOCK_SIZE,
+        USE_RADIX_FINAL=True,
         num_warps=BLOCK_SIZE // WARP_SIZE,
     )
 
@@ -3416,19 +3441,13 @@ def persistent_topk(
         return
 
     if num_rows > 32:
-        _per_row_cta_topk_wrapper[(num_rows,)](
+        launch_per_row_cta_topk(
             logits,
-            output,
             seq_lens,
-            1,  # next_n
-            stride,  # stride_xm
-            1,  # stride_xn
-            stride,  # vocab_size
-            TOPK=k,
-            TOPKP=max(k, 2048),
+            output,
+            k,
             BLOCK_SIZE=512,
-            USE_RADIX_FINAL=True,
-            num_warps=16,
+            WARP_SIZE=32,
         )
         return
 
