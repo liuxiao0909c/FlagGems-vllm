@@ -3245,8 +3245,6 @@ def launch_persistent_topk(
     num_sms,
     max_smem_per_block,
     max_threads_per_block,
-    ROW4_THRESHOLD,
-    ROW8_THRESHOLD,
     BLOCK_SIZE,
     WARP_SIZE,
 ):
@@ -3254,9 +3252,9 @@ def launch_persistent_topk(
     stride = logits.stride(0)
 
     if num_rows <= 4:
-        effective_max_smem = min(max_smem_per_block, ROW4_THRESHOLD)
+        effective_max_smem = min(max_smem_per_block, SMEM_MEDIUM)
     elif num_rows <= 8:
-        effective_max_smem = min(max_smem_per_block, ROW8_THRESHOLD)
+        effective_max_smem = min(max_smem_per_block, 48 * 1024)
     else:
         effective_max_smem = max_smem_per_block
     available_for_ordered = effective_max_smem - FIXED_SMEM_LARGE
@@ -3465,104 +3463,6 @@ def persistent_topk(
         num_sms,
         max_smem_per_block,
         device_props.max_threads_per_block,
-        SMEM_MEDIUM,
-        48 * 1024,
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
-    )
-    return
-    if num_rows <= 4:
-        effective_max_smem = min(max_smem_per_block, SMEM_MEDIUM)
-    elif num_rows <= 8:
-        effective_max_smem = min(max_smem_per_block, 48 * 1024)
-    else:
-        effective_max_smem = max_smem_per_block
-    available_for_ordered = effective_max_smem - FIXED_SMEM_LARGE
-    max_chunk_elements = available_for_ordered // 4  # sizeof(uint32)
-    vec_size = 1
-    if stride % 4 == 0:
-        vec_size = 4
-    elif stride % 2 == 0:
-        vec_size = 2
-
-    max_chunk_elements = (max_chunk_elements // vec_size) * vec_size
-    min_chunk = vec_size * THREADS_PER_BLOCK
-    max_chunk_elements = max(max_chunk_elements, min_chunk)
-    max_chunk_elements = triton.next_power_of_2(max_chunk_elements)
-
-    ctas_per_group = (stride + max_chunk_elements - 1) // max_chunk_elements
-    chunk_size = (stride + ctas_per_group - 1) // ctas_per_group
-    chunk_size = ((chunk_size + vec_size - 1) // vec_size) * vec_size
-    chunk_size = triton.next_power_of_2(chunk_size)
-    chunk_size = min(max_chunk_elements, chunk_size)
-    while chunk_size > available_for_ordered // 4:
-        max_chunk_elements = max_chunk_elements >> 1
-        if max_chunk_elements < min_chunk:
-            chunk_size = min_chunk
-            assert chunk_size <= available_for_ordered // 4
-            break
-        ctas_per_group = (stride + max_chunk_elements - 1) // max_chunk_elements
-        chunk_size = (stride + ctas_per_group - 1) // ctas_per_group
-        chunk_size = ((chunk_size + vec_size - 1) // vec_size) * vec_size
-        chunk_size = triton.next_power_of_2(chunk_size)
-        chunk_size = min(max_chunk_elements, chunk_size)
-
-    smem_size = FIXED_SMEM_LARGE + chunk_size * 4  # sizeof(uint32)
-    smem_size = max(SMEM_MEDIUM, smem_size)
-
-    max_threads_per_block = device_props.max_threads_per_block
-    occupancy = max(1, max_threads_per_block // THREADS_PER_BLOCK)  # 1
-
-    needs_cooperative = max_seq_len > RADIX_THRESHOLD
-    if not needs_cooperative:
-        ctas_per_group = 1
-    hw_resident_cap = num_sms * occupancy
-    max_resident_ctas = hw_resident_cap
-    if needs_cooperative:
-        headroom = num_sms if occupancy > 1 else 1
-        if max_resident_ctas >= headroom + ctas_per_group:
-            max_resident_ctas -= headroom
-    num_groups = min(max_resident_ctas // ctas_per_group, num_rows)
-    num_groups = max(1, num_groups)
-    total_ctas = num_groups * ctas_per_group
-
-    if needs_cooperative and total_ctas > hw_resident_cap:
-        assert 0, "too many chunk"
-    # RadixRowState layout:
-    #     uint32_t histogram[3][256];
-    #     uint32_t remaining_k;
-    #     uint32_t prefix;
-    #     int arrival_counter;
-    #     int output_counter;
-    histogram_bytes = RADIX * 3 * 4
-    radix_row_state_bytes = histogram_bytes + 4 * 4
-    assert workspace.size(0) >= num_groups * radix_row_state_bytes
-    workspace[: (num_groups * radix_row_state_bytes)] = 0
-    g_histogram_size = num_groups * histogram_bytes
-    g_state_size = num_groups * 4 * 4
-    g_histogram = (
-        workspace[:g_histogram_size].view(torch.uint32).view(num_groups, 3, RADIX)
-    )
-    g_state = (
-        workspace[g_histogram_size : g_histogram_size + g_state_size]
-        .view(torch.int32)
-        .view(num_groups, 4)
-    )
-
-    triton_persistent_topk_kernel[(total_ctas,)](
-        logits,
-        output,
-        seq_lens,
-        num_rows,
-        stride,
-        k,
-        max_seq_len,
-        chunk_size,
-        ctas_per_group,
-        num_groups,
-        g_histogram,
-        g_state,
-        VEC_SIZE=vec_size,
-        BLOCK_SIZE=THREADS_PER_BLOCK,
-        num_warps=THREADS_PER_BLOCK // 32,
     )

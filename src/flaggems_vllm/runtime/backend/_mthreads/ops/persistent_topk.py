@@ -117,8 +117,6 @@ def persistent_topk(
         num_sms,
         max_smem_per_block,
         MAX_THREADS_PER_BLOCK,
-        ROW4_THRESHOLD=SMEM_MEDIUM,
-        ROW8_THRESHOLD=48 * 1024,
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
     )
