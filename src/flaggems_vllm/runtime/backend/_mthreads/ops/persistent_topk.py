@@ -2278,8 +2278,10 @@ def persistent_topk(
         num_sms,
         max_smem_per_block,
         MAX_THREADS_PER_BLOCK,
-        SMEM_TIER_LE4,
-        SMEM_TIER_LE8,
+        SMEM_MEDIUM,
+        48 * 1024,
+        #SMEM_TIER_LE4,
+        #SMEM_TIER_LE8,
     )
     return
     # v0.2: shared-memory budget tiers by num_rows bucket. The generic 36KB/48KB
