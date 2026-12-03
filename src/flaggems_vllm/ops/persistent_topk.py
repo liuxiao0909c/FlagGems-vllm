@@ -3253,7 +3253,7 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        dump_buf,
+        dump_buf=dump_buf,
         num_warps=min(MAX_WARPS, NUM_WARPS),
     )
     import pdb; pdb.set_trace()
