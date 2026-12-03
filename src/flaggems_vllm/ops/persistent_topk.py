@@ -2980,8 +2980,9 @@ def _histogram_4096_topk(
     num_equal = tl.load(s_equal_count_ptr)
     need_tie = num_equal + num_above > TOPK
 
-    tl.store(dump_buf + row_id * 4096, num_above)
-    tl.store(dump_buf + row_id * 4096 + 1, num_equal)
+    if row_id == 88:
+        tl.store(dump_buf, num_above)
+        tl.store(dump_buf + 1, num_equal)
 
     if need_tie & (num_equal > TOPK):
         # TODO: call exact_topk_refine_registers first as
@@ -3076,6 +3077,12 @@ def _histogram_4096_topk(
             (tie_score[None, :] == target_score[:, None])
             & (tie_id[None, :] < target_id[:, None])
         )
+        if row_id == 88:
+            tl.store(dump_buf + 4096 * 1 + tl.arange(0, 32), tie_id)
+            tl.store(dump_buf + 4096 * 2 + tl.arange(0, 32), tie_score.to(tl.uint32, bitcast=True))
+            tl.store(dump_buf + 4096 * 3 + tl.arange(0, 32), target_id)
+            tl.store(dump_buf + 4096 * 4 + tl.arange(0, 32), target_score.to(tl.uint32, bitcast=True))
+            tl.store(dump_buf + 4096 * 5 + tl.arange(0, 1024), pred)
         gt_cnt = tl.sum(pred.to(tl.int32), axis=-1)
         tl.store(
             row_output + num_above + gt_cnt,
