@@ -2838,8 +2838,6 @@ def _histogram_4096_topk(
     VEC_SIZE: tl.constexpr,  # 4
     BLOCK_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,  # 8
-    row_id,
-    dump_buf,
 ):
     HIST_BITS: tl.constexpr = 12
     HIST_BINS: tl.constexpr = 1 << HIST_BITS  # 4096
@@ -2984,11 +2982,6 @@ def _histogram_4096_topk(
     num_above = tl.load(s_above_count_ptr)
     num_equal = tl.load(s_equal_count_ptr)
     need_tie = num_equal + num_above > TOPK
-
-    if row_id == 88:
-        tl.store(dump_buf, num_above)
-        tl.store(dump_buf + 1, num_equal)
-
     if need_tie & (num_equal > TOPK):
         # TODO: call exact_topk_refine_registers first as
         # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh#L638
@@ -3086,12 +3079,6 @@ def _histogram_4096_topk(
             (tie_score[None, :] == target_score[:, None])
             & (tie_id[None, :] < target_id[:, None])
         )
-        if row_id == 88:
-            tl.store(dump_buf + 4096 * 1 + tl.arange(0, 32), tie_id)
-            tl.store(dump_buf + 4096 * 2 + tl.arange(0, 32), tie_score.to(tl.uint32, bitcast=True))
-            tl.store(dump_buf + 4096 * 3 + tl.arange(0, 32), target_id)
-            tl.store(dump_buf + 4096 * 4 + tl.arange(0, 32), target_score.to(tl.uint32, bitcast=True))
-            tl.store(dump_buf + 4096 * 5 + tl.arange(0, 1024), pred.reshape(1024))
         gt_cnt = tl.sum(pred.to(tl.int32), axis=-1)
         tl.store(
             row_output + num_above + gt_cnt,
@@ -3214,7 +3201,6 @@ def _histogram_4096_topk_wrapper(
     VEC_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
-    dump_buf,
 ):
     row_id = tl.program_id(0).to(tl.int64)
     length = tl.load(seq_lens + row_id)
@@ -3230,8 +3216,6 @@ def _histogram_4096_topk_wrapper(
             VEC_SIZE,
             BLOCK_SIZE,
             VECS_PER_THREAD,
-            row_id,
-            dump_buf,
         )
     else:
         # TODO: replace with non-short-path of filtered_topk_row in
@@ -3268,7 +3252,6 @@ def launch_histogram_4096_topk(
     elif stride % 2 == 0:
         vec_size = 2
 
-    dump_buf = torch.zeros([num_rows, 4096], dtype=torch.uint32, device=logits.device)
     _histogram_4096_topk_wrapper[(num_rows,)](
         logits,
         output,
@@ -3278,10 +3261,8 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        dump_buf=dump_buf,
         num_warps=min(MAX_WARPS, NUM_WARPS),
     )
-    import pdb; pdb.set_trace()
 
 
 def launch_per_row_cta_topk(
