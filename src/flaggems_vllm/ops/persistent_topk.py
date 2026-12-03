@@ -89,7 +89,6 @@ def _barrier_with_atomic_add(
     zeros,
     lane,
     thresold,
-    IS_HYGON: tl.constexpr,
 ):
     tl.atomic_add(
         arrival_counter_ptr + zeros,
@@ -99,52 +98,19 @@ def _barrier_with_atomic_add(
         scope="gpu",
     )
     # TODO: every thread query, no following debug_barrier needed
-    if not IS_HYGON:
+    arrival_counter = tl.atomic_add(
+        arrival_counter_ptr,
+        0,
+        sem="acquire",
+        scope="gpu",
+    )
+    while arrival_counter < thresold:
         arrival_counter = tl.atomic_add(
             arrival_counter_ptr,
             0,
             sem="acquire",
             scope="gpu",
         )
-        while arrival_counter < thresold:
-            arrival_counter = tl.atomic_add(
-                arrival_counter_ptr,
-                0,
-                sem="acquire",
-                scope="gpu",
-            )
-    else:
-        BARRIER_SPIN_LIMIT: tl.constexpr = 1 << 30
-        # Hygon: the generic version polled with sem="acquire"; on the HIP
-        # backend the combination release-inc + acquire-poll deadlocks (spin
-        # loop never observes the counter). Polling with relaxed atomics works
-        # in the single-barrier case. The cooperative radix path is enabled with
-        # the FlagTree hcu compiler fix (read-only scalar atomics bypass the LDS
-        # staging). WITHOUT the compiler fix the scalar poll deadlocks, and the
-        # vector-poll workaround (tl.max) only works in simple kernels — in this
-        # kernel it also hangs (LDS-slot collision class, devlog 2026-08-24).
-        arrival_counter = tl.atomic_add(
-            arrival_counter_ptr,
-            0,
-            sem=None,
-            scope="gpu",
-        )
-        # Hygon workaround (metax bounded-spin pattern, 2026-08-25): the plain
-        # unbounded scalar-while poll triggers the needLdsStaging lowering and
-        # hangs on the stock hcu backend (cross-CU). Adding a monotonically
-        # increasing loop counter to the while condition fixes the lowering
-        # (validated 3/3 on the stock compiler, exact counter). The limit is
-        # far larger than any legitimate arrival wait.
-        it = tl.zeros((), dtype=tl.int32)
-        while (arrival_counter < thresold) & (it < BARRIER_SPIN_LIMIT):
-            arrival_counter = tl.atomic_add(
-                arrival_counter_ptr,
-                0,
-                sem=None,
-                scope="gpu",
-            )
-            it += 1
-
 
 
 # Extracted from persistent_topk.cuh in https://github.com/vllm-project/vllm
@@ -168,7 +134,6 @@ def _radix_topk(
     TOPK: tl.constexpr,
     VEC_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
-    IS_HYGON: tl.constexpr,
 ):
     RADIX: tl.constexpr = 256
 
@@ -217,7 +182,6 @@ def _radix_topk(
         zeros,
         lane,
         (barrier_phase + 1) * ctas_per_group,
-        IS_HYGON,
     )
     barrier_phase += 1
     # tl.debug_barrier()
@@ -308,7 +272,6 @@ def _radix_topk(
             zeros,
             lane,
             (barrier_phase + 1) * ctas_per_group,
-            IS_HYGON,
         )
         barrier_phase += 1
         # tl.debug_barrier()
@@ -439,7 +402,6 @@ def _radix_topk(
         zeros,
         lane,
         (barrier_phase + 1) * ctas_per_group,
-        IS_HYGON,
     )
     barrier_phase += 1
     # tl.debug_barrier()
@@ -1330,7 +1292,6 @@ def triton_persistent_topk_kernel(
     BLOCK_SIZE: tl.constexpr,
     MAX_BUFFERED_ITEMS: tl.constexpr,
     SMEM_MEDIUM_QUAD_C: tl.constexpr,
-    IS_HYGON: tl.constexpr,
 ):
     RADIX_THRESHOLD: tl.constexpr = 32768
     RADIX: tl.constexpr = 256
@@ -1459,7 +1420,6 @@ def triton_persistent_topk_kernel(
                     TOPK,
                     VEC_SIZE,
                     BLOCK_SIZE,
-                    IS_HYGON,
                 )
     return
 
@@ -3292,7 +3252,6 @@ def launch_persistent_topk(
     BLOCK_SIZE,
     WARP_SIZE,
     MAX_BUFFERED_ITEMS,
-    IS_HYGON,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3401,7 +3360,6 @@ def launch_persistent_topk(
         BLOCK_SIZE=BLOCK_SIZE,
         MAX_BUFFERED_ITEMS=MAX_BUFFERED_ITEMS,
         SMEM_MEDIUM_QUAD_C=SMEM_MEDIUM_QUAD_C,
-        IS_HYGON=IS_HYGON,
         num_warps=BLOCK_SIZE // WARP_SIZE,
     )
 
@@ -3526,5 +3484,4 @@ def persistent_topk(
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
         MAX_BUFFERED_ITEMS=4096,
-        IS_HYGON=False,
     )
