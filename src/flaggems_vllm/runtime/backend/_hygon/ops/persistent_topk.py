@@ -3718,7 +3718,7 @@ def persistent_topk(
         BLOCK_SIZE=1024,
         WARP_SIZE=64,
         MAX_BUFFERED_ITEMS=2048,
-        CROSS_CTA_SYNC_ABNORMAL=True,
+        IS_HYGON=True,
     )
     return
 
