@@ -31,22 +31,27 @@ if has_triton_tle(3, 6, 0):
             SUPPORT_TLE_CUMSUM = tl.constexpr(False)
             NEED_REDUNDANT_MASK = tl.constexpr(True)
             MAX_WARPS = 8
+            # refer to https://github.com/flagos-ai/FlagTree/issues/1865
+            SMEM_MASK_LOAD_ISSUE = tl.constexpr(True)
         else:
             SUPPORT_TLE_CUMSUM = tl.constexpr(True)
             NEED_REDUNDANT_MASK = tl.constexpr(False)
             MAX_WARPS = 32
+            SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
     except ImportError:
         tle = None
         HAS_TLE = False
         SUPPORT_TLE_CUMSUM = tl.constexpr(False)
         NEED_REDUNDANT_MASK = tl.constexpr(False)
         MAX_WARPS = 32
+        SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
 else:
     tle = None
     HAS_TLE = False
     SUPPORT_TLE_CUMSUM = tl.constexpr(False)
     NEED_REDUNDANT_MASK = tl.constexpr(False)
     MAX_WARPS = 32
+    SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
 
 THREADS_PER_BLOCK = 1024
 RADIX = 256
@@ -3073,6 +3078,10 @@ def _histogram_4096_topk(
             mask=tl.arange(0, WARP_SIZE) < num_ties,
             other=float("inf"),
         )
+        if SMEM_MASK_LOAD_ISSUE:
+            tie_id = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id, BLOCK_SIZE * ELEMS_PER_THREAD)
+            tie_score = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score, float("-inf"))
+            target_score = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score, float("inf"))
         pred = (tie_score[None, :] > target_score[:, None]) | (
             (tie_score[None, :] == target_score[:, None])
             & (tie_id[None, :] < target_id[:, None])
@@ -3120,6 +3129,12 @@ def _histogram_4096_topk(
             mask=tl.arange(0, WARP_SIZE) < num_ties,
             other=float("inf"),
         )
+        if SMEM_MASK_LOAD_ISSUE:
+            tie_id0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id0, BLOCK_SIZE * ELEMS_PER_THREAD)
+            tie_score0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score0, float("-inf"))
+            tie_id1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id1, BLOCK_SIZE * ELEMS_PER_THREAD)
+            tie_score1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score1, float("-inf"))
+            target_score0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score0, float("inf"))
         pred00 = (tie_score0[:, None] > target_score0[None, :]) | (
             (tie_score0[:, None] == target_score0[None, :])
             & (tie_id0[:, None] < target_id0[None, :])
@@ -3145,6 +3160,9 @@ def _histogram_4096_topk(
             mask=(tl.arange(0, WARP_SIZE) + WARP_SIZE) < num_ties,
             other=float("inf"),
         )
+        if SMEM_MASK_LOAD_ISSUE:
+            target_score1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score1, float("inf"))
+
         pred01 = (tie_score0[:, None] > target_score1[None, :]) | (
             (tie_score0[:, None] == target_score1[None, :])
             & (tie_id0[:, None] < target_id1[None, :])
