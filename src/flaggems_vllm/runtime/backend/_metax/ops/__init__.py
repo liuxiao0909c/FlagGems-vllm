@@ -59,7 +59,7 @@ from flaggems_vllm.runtime.backend._metax.ops.w8a8_block_matmul import w8a8_bloc
 from flaggems_vllm.utils import triton_version_utils
 
 # A missing optional TLE extension must not disable the independent INT8 ops.
-if triton_version_utils.has_triton_tle():
+if False and triton_version_utils.has_triton_tle():
     from flaggems_vllm.runtime.backend._metax.ops.persistent_topk import persistent_topk
 else:
     from flaggems_vllm.ops.persistent_topk import persistent_topk

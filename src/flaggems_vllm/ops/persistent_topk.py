@@ -24,13 +24,29 @@ if has_triton_tle(3, 6, 0):
     try:
         import triton.experimental.tle.language as tle
 
+        from flaggems_vllm import runtime
+
         HAS_TLE = True
+        if runtime.device.vendor_name == "metax":
+            SUPPORT_TLE_CUMSUM = tl.constexpr(False)
+            NEED_REDUNDANT_MASK = tl.constexpr(True)
+            MAX_WARPS = 8
+        else:
+            SUPPORT_TLE_CUMSUM = tl.constexpr(True)
+            NEED_REDUNDANT_MASK = tl.constexpr(False)
+            MAX_WARPS = 32
     except ImportError:
         tle = None
         HAS_TLE = False
+        SUPPORT_TLE_CUMSUM = tl.constexpr(False)
+        NEED_REDUNDANT_MASK = tl.constexpr(False)
+        MAX_WARPS = 32
 else:
     tle = None
     HAS_TLE = False
+    SUPPORT_TLE_CUMSUM = tl.constexpr(False)
+    NEED_REDUNDANT_MASK = tl.constexpr(False)
+    MAX_WARPS = 32
 
 THREADS_PER_BLOCK = 1024
 RADIX = 256
@@ -670,8 +686,10 @@ def _exact_topk_rescan(
             )
         tl.debug_barrier()
 
-        count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD)
-        count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1)
+        #return
+
+        count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
         local_sum = count0 + count1
         remaining = tl.load(remaining_ptr)
         tl.debug_barrier()
@@ -691,6 +709,9 @@ def _exact_topk_rescan(
         bins1 = tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1
         tl.store(remaining_ptr + zeros, remaining - count_above, mask=mask1)
         tl.store(prefix_ptr + zeros, prefix | (bins1 << shift_bits), mask=mask1)
+
+        return
+
         if FINAL_CANDIDATE_CAPACITY > 0:
             tl.store(pivot_count_ptr + zeros, count1, mask=mask1)
         count_above += count1
@@ -1354,7 +1375,7 @@ def triton_persistent_topk_kernel(
             seq_len = tl.load(lengths_ptr + row_idx)
             row_output = output_ptr + row_idx * TOPK
             row_in = tl.multiple_of(logits_ptr + row_idx * stride, VEC_SIZE * 4)
-            if seq_len <= RADIX_THRESHOLD:
+            if True or seq_len <= RADIX_THRESHOLD:
                 if cta_in_group == 0:
                     if seq_len <= TOPK:
                         num_tiles: tl.constexpr = (TOPK + BLOCK_SIZE - 1) // BLOCK_SIZE
@@ -1369,7 +1390,7 @@ def triton_persistent_topk_kernel(
                             )
                             take_pad = (pos >= seq_len) & (pos < TOPK)
                             tl.store(row_output + pos, -1, mask=take_pad)
-                    elif seq_len <= HIST2048_THRESHOLD:
+                    elif True or seq_len <= HIST2048_THRESHOLD:
                         _exact_topk_rescan(
                             row_in,
                             row_output,
@@ -1794,8 +1815,11 @@ def _per_row_cta_process_histogram_step(
     for round_idx in tl.static_range(0, threshold_rounds):
         if not threshold_found:
             bins = round_idx * BLOCK_SIZE + lane
-            counts = tl.load(hist_base_ptr + bins)
-            if HAS_TLE:
+            if not NEED_REDUNDANT_MASK:
+                counts = tl.load(hist_base_ptr + bins)
+            else:
+                counts = tl.load(hist_base_ptr + bins, mask=bins < threshold_rounds * BLOCK_SIZE, other=0)
+            if SUPPORT_TLE_CUMSUM:
                 prefix_sum, counts_total = tle.cumsum(counts, axis=0, reverse=False)
             else:
                 counts_total = tl.sum(counts)
@@ -2051,7 +2075,11 @@ def _per_row_cta_final_radix_select(
 
             tl.debug_barrier()
             counts = tl.load(radix_count_vec_ptr)
-            if HAS_TLE:
+            if not NEED_REDUNDANT_MASK:
+                counts = tl.load(radix_count_vec_ptr)
+            else:
+                counts = tl.load(radix_count_vec_ptr, mask=bins < RADIX_SIZE_FINAL, other=0)
+            if SUPPORT_TLE_CUMSUM:
                 prefix_sum, _ = tle.cumsum(counts, axis=0, reverse=False)
             else:
                 prefix_sum = tl.sum(counts) - tl.cumsum(counts, axis=0, reverse=True)
@@ -3209,7 +3237,7 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        num_warps=BLOCK_SIZE // WARP_SIZE,
+        num_warps=min(MAX_WARPS, BLOCK_SIZE // WARP_SIZE),
     )
 
 
@@ -3235,7 +3263,7 @@ def launch_per_row_cta_topk(
         TOPKP=max(k, 2048),
         BLOCK_SIZE=BLOCK_SIZE,
         USE_RADIX_FINAL=True,
-        num_warps=BLOCK_SIZE // WARP_SIZE,
+        num_warps=min(MAX_WARPS, BLOCK_SIZE // WARP_SIZE),
     )
 
 
@@ -3360,7 +3388,7 @@ def launch_persistent_topk(
         BLOCK_SIZE=BLOCK_SIZE,
         MAX_BUFFERED_ITEMS=MAX_BUFFERED_ITEMS,
         SMEM_MEDIUM_QUAD_C=SMEM_MEDIUM_QUAD_C,
-        num_warps=BLOCK_SIZE // WARP_SIZE,
+        num_warps=min(MAX_WARPS, BLOCK_SIZE // WARP_SIZE),
     )
 
 
@@ -3440,7 +3468,7 @@ def persistent_topk(
             K_MIN_SAMPLED_LENGTH=sampled_min_len,
             HISTOGRAM_SIZE=4096,
             HAS_TLE=True,
-            num_warps=32,
+            num_warps=MIN(MAX_WARPS, 1024 // device_props.warp_size),
         )
         return
 
@@ -3452,7 +3480,7 @@ def persistent_topk(
             k,
             VECS_PER_THREAD=8,
             BLOCK_SIZE=THREADS_PER_BLOCK,
-            WARP_SIZE=32,
+            WARP_SIZE=device_props.warp_size,
         )
         return
 
@@ -3463,7 +3491,7 @@ def persistent_topk(
             output,
             k,
             BLOCK_SIZE=512,
-            WARP_SIZE=32,
+            WARP_SIZE=device_props.warp_size,
         )
         return
 
@@ -3482,6 +3510,6 @@ def persistent_topk(
         max_smem_per_block,
         device_props.max_threads_per_block,
         BLOCK_SIZE=THREADS_PER_BLOCK,
-        WARP_SIZE=32,
+        WARP_SIZE=device_props.warp_size,
         MAX_BUFFERED_ITEMS=4096,
     )
