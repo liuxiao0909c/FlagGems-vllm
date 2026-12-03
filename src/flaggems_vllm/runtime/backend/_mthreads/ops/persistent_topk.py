@@ -120,5 +120,5 @@ def persistent_topk(
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
         MAX_BUFFERED_ITEMS=4096,
-        IS_HYGON=False,
+        CROSS_CTA_SYNC_ABNORMAL=False,
     )

@@ -89,7 +89,7 @@ def _barrier_with_atomic_add(
     zeros,
     lane,
     thresold,
-    IS_HYGON: tl.constexpr,
+    CROSS_CTA_SYNC_ABNORMAL: tl.constexpr,
 ):
     tl.atomic_add(
         arrival_counter_ptr + zeros,
@@ -99,7 +99,7 @@ def _barrier_with_atomic_add(
         scope="gpu",
     )
     # TODO: every thread query, no following debug_barrier needed
-    if not IS_HYGON:
+    if not CROSS_CTA_SYNC_ABNORMAL:
         arrival_counter = tl.atomic_add(
             arrival_counter_ptr,
             0,
@@ -168,7 +168,7 @@ def _radix_topk(
     TOPK: tl.constexpr,
     VEC_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
-    IS_HYGON: tl.constexpr,
+    CROSS_CTA_SYNC_ABNORMAL: tl.constexpr,
 ):
     RADIX: tl.constexpr = 256
 
@@ -217,7 +217,7 @@ def _radix_topk(
         zeros,
         lane,
         (barrier_phase + 1) * ctas_per_group,
-        IS_HYGON,
+        CROSS_CTA_SYNC_ABNORMAL,
     )
     barrier_phase += 1
     # tl.debug_barrier()
@@ -308,7 +308,7 @@ def _radix_topk(
             zeros,
             lane,
             (barrier_phase + 1) * ctas_per_group,
-            IS_HYGON,
+            CROSS_CTA_SYNC_ABNORMAL,
         )
         barrier_phase += 1
         # tl.debug_barrier()
@@ -439,7 +439,7 @@ def _radix_topk(
         zeros,
         lane,
         (barrier_phase + 1) * ctas_per_group,
-        IS_HYGON,
+        CROSS_CTA_SYNC_ABNORMAL,
     )
     barrier_phase += 1
     # tl.debug_barrier()
@@ -1330,7 +1330,7 @@ def triton_persistent_topk_kernel(
     BLOCK_SIZE: tl.constexpr,
     MAX_BUFFERED_ITEMS: tl.constexpr,
     SMEM_MEDIUM_QUAD_C: tl.constexpr,
-    IS_HYGON: tl.constexpr,
+    CROSS_CTA_SYNC_ABNORMAL: tl.constexpr,
 ):
     RADIX_THRESHOLD: tl.constexpr = 32768
     RADIX: tl.constexpr = 256
@@ -1459,7 +1459,7 @@ def triton_persistent_topk_kernel(
                     TOPK,
                     VEC_SIZE,
                     BLOCK_SIZE,
-                    IS_HYGON,
+                    CROSS_CTA_SYNC_ABNORMAL,
                 )
     return
 
@@ -3292,7 +3292,7 @@ def launch_persistent_topk(
     BLOCK_SIZE,
     WARP_SIZE,
     MAX_BUFFERED_ITEMS,
-    IS_HYGON,
+    CROSS_CTA_SYNC_ABNORMAL,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3401,7 +3401,7 @@ def launch_persistent_topk(
         BLOCK_SIZE=BLOCK_SIZE,
         MAX_BUFFERED_ITEMS=MAX_BUFFERED_ITEMS,
         SMEM_MEDIUM_QUAD_C=SMEM_MEDIUM_QUAD_C,
-        IS_HYGON=IS_HYGON,
+        CROSS_CTA_SYNC_ABNORMAL=CROSS_CTA_SYNC_ABNORMAL,
         num_warps=BLOCK_SIZE // WARP_SIZE,
     )
 
@@ -3526,5 +3526,5 @@ def persistent_topk(
         BLOCK_SIZE=THREADS_PER_BLOCK,
         WARP_SIZE=32,
         MAX_BUFFERED_ITEMS=4096,
-        IS_HYGON=False,
+        CROSS_CTA_SYNC_ABNORMAL=False,
     )
