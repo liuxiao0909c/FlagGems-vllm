@@ -686,10 +686,12 @@ def _exact_topk_rescan(
             )
         tl.debug_barrier()
 
-        #return
-
-        count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
-        count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        if not NEED_REDUNDANT_MASK:
+            count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD)
+            count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1)
+        else:
+            count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+            count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
         local_sum = count0 + count1
         remaining = tl.load(remaining_ptr)
         tl.debug_barrier()
@@ -709,8 +711,6 @@ def _exact_topk_rescan(
         bins1 = tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1
         tl.store(remaining_ptr + zeros, remaining - count_above, mask=mask1)
         tl.store(prefix_ptr + zeros, prefix | (bins1 << shift_bits), mask=mask1)
-
-        return
 
         if FINAL_CANDIDATE_CAPACITY > 0:
             tl.store(pivot_count_ptr + zeros, count1, mask=mask1)
@@ -3218,7 +3218,7 @@ def launch_histogram_4096_topk(
     k,
     VECS_PER_THREAD,
     BLOCK_SIZE,
-    WARP_SIZE,
+    NUM_WARPS,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3237,7 +3237,7 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        num_warps=min(MAX_WARPS, BLOCK_SIZE // WARP_SIZE),
+        num_warps=min(MAX_WARPS, NUM_WARPS),
     )
 
 
@@ -3247,7 +3247,7 @@ def launch_per_row_cta_topk(
     output,
     k,
     BLOCK_SIZE,
-    WARP_SIZE,
+    NUM_WARPS,
 ):
     num_rows = logits.size(0)
     stride = logits.stride(0)
@@ -3263,7 +3263,7 @@ def launch_per_row_cta_topk(
         TOPKP=max(k, 2048),
         BLOCK_SIZE=BLOCK_SIZE,
         USE_RADIX_FINAL=True,
-        num_warps=min(MAX_WARPS, BLOCK_SIZE // WARP_SIZE),
+        num_warps=min(MAX_WARPS, NUM_WARPS),
     )
 
 
@@ -3278,7 +3278,7 @@ def launch_persistent_topk(
     max_smem_per_block,
     max_threads_per_block,
     BLOCK_SIZE,
-    WARP_SIZE,
+    NUM_WARPS,
     MAX_BUFFERED_ITEMS,
 ):
     num_rows = logits.size(0)
@@ -3388,7 +3388,7 @@ def launch_persistent_topk(
         BLOCK_SIZE=BLOCK_SIZE,
         MAX_BUFFERED_ITEMS=MAX_BUFFERED_ITEMS,
         SMEM_MEDIUM_QUAD_C=SMEM_MEDIUM_QUAD_C,
-        num_warps=min(MAX_WARPS, BLOCK_SIZE // WARP_SIZE),
+        num_warps=min(MAX_WARPS, NUM_WARPS),
     )
 
 
@@ -3472,33 +3472,45 @@ def persistent_topk(
         )
         return
 
-    if num_rows > 32 and max_smem_per_block >= 167968:
-        launch_histogram_4096_topk(
-            logits,
-            seq_lens,
-            output,
-            k,
-            VECS_PER_THREAD=8,
-            BLOCK_SIZE=THREADS_PER_BLOCK,
-            WARP_SIZE=device_props.warp_size,
-        )
-        return
-
     if num_rows > 32:
-        launch_per_row_cta_topk(
-            logits,
-            seq_lens,
-            output,
-            k,
-            BLOCK_SIZE=512,
-            WARP_SIZE=device_props.warp_size,
-        )
+        if max_smem_per_block >= 167968:
+            # nvidia
+            launch_histogram_4096_topk(
+                logits,
+                seq_lens,
+                output,
+                k,
+                VECS_PER_THREAD=8,
+                BLOCK_SIZE=THREADS_PER_BLOCK,
+                NUM_WARPS=THREADS_PER_BLOCK // device_props.warp_size,
+            )
+        elif max_smem_per_block >= 53280:
+            # metax
+            launch_histogram_4096_topk(
+                logits,
+                seq_lens,
+                output,
+                k,
+                VECS_PER_THREAD=1,
+                BLOCK_SIZE=THREADS_PER_BLOCK,
+                NUM_WARPS=THREADS_PER_BLOCK // device_props.warp_size,
+            )
+        else:
+            launch_per_row_cta_topk(
+                logits,
+                seq_lens,
+                output,
+                k,
+                BLOCK_SIZE=512,
+                NUM_WARPS=512 // device_props.warp_size,
+            )
         return
 
     device = logits.device
     device_props = torch.cuda.get_device_properties(device.index)
     num_sms = device_props.multi_processor_count
     max_smem_per_block = device_props.shared_memory_per_block_optin
+    max_buffer_items = max_smem_per_block >= 149520 ? 4096 : 2048
     launch_persistent_topk(
         logits,
         seq_lens,
@@ -3510,6 +3522,6 @@ def persistent_topk(
         max_smem_per_block,
         device_props.max_threads_per_block,
         BLOCK_SIZE=THREADS_PER_BLOCK,
-        WARP_SIZE=device_props.warp_size,
-        MAX_BUFFERED_ITEMS=4096,
+        NUM_WARPS=THREADS_PER_BLOCK // device_props.warp_size,
+        MAX_BUFFERED_ITEMS=max_buffer_items,
     )

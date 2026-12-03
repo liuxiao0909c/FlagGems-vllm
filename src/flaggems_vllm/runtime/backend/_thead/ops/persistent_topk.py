@@ -1312,7 +1312,7 @@ def persistent_topk(
                 k,
                 VECS_PER_THREAD=8,
                 BLOCK_SIZE=THREADS_PER_BLOCK,
-                WARP_SIZE=32,
+                NUM_WARPS=THREADS_PER_BLOCK // 32,
             )
         else:
             from flaggems_vllm.ops.persistent_topk import launch_per_row_cta_topk
@@ -1322,7 +1322,7 @@ def persistent_topk(
                 output,
                 k,
                 BLOCK_SIZE=1024,
-                WARP_SIZE=32,
+                NUM_WARPS=THREADS_PER_BLOCK // 32,
             )
         return
 

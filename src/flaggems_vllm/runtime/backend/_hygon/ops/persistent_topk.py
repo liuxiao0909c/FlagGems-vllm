@@ -3675,32 +3675,17 @@ def persistent_topk(
                 BLOCK_SIZE=1024,
                 num_warps=1024 // 64,
             )
-            #from flaggems_vllm.ops.persistent_topk import launch_histogram_4096_topk
-            #launch_histogram_4096_topk(
-            #    logits,
-            #    seq_lens,
-            #    output,
-            #    k,
-            #    VECS_PER_THREAD=1,
-            #    BLOCK_SIZE=1024,
-            #    WARP_SIZE=64,
-            #)
         elif max_seq_len > MBTOPK_THRESHOLD:
             _mbtopk_topk(logits, output, seq_lens, num_rows, stride, workspace, k)
         else:
-            _per_row_cta_topk_wrapper[(num_rows,)](
+            from flaggems_vllm.ops.persistent_topk import launch_per_row_cta_topk
+            launch_per_row_cta_topk(
                 logits,
-                output,
                 seq_lens,
-                1,  # next_n
-                stride,  # stride_xm
-                1,  # stride_xn
-                stride,  # vocab_size
-                TOPK=k,
-                TOPKP=max(k, 2048),
+                output,
+                k,
                 BLOCK_SIZE=512,
-                USE_RADIX_FINAL=True,
-                num_warps=8,
+                NUM_WARPS=512 // 64,
             )
         return
 
