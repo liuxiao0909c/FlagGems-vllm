@@ -2926,10 +2926,16 @@ def _histogram_4096_topk(
         )
     tl.debug_barrier()
 
-    orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
-    orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1)
-    orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2)
-    orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3)
+    if not NEED_REDUNDANT_MASK:
+        orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
+        orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1)
+        orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2)
+        orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3)
+    else:
+        orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
     local_sum = orig0 + orig1 + orig2 + orig3
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
     warp_inc = tl.cumsum(
