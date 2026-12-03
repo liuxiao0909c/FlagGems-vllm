@@ -3082,7 +3082,7 @@ def _histogram_4096_topk(
             tl.store(dump_buf + 4096 * 2 + tl.arange(0, 32), tie_score.to(tl.uint32, bitcast=True))
             tl.store(dump_buf + 4096 * 3 + tl.arange(0, 32), target_id)
             tl.store(dump_buf + 4096 * 4 + tl.arange(0, 32), target_score.to(tl.uint32, bitcast=True))
-            tl.store(dump_buf + 4096 * 5 + tl.arange(0, 1024), pred)
+            tl.store(dump_buf + 4096 * 5 + tl.arange(0, 1024), pred.reshape(1024))
         gt_cnt = tl.sum(pred.to(tl.int32), axis=-1)
         tl.store(
             row_output + num_above + gt_cnt,
