@@ -3510,7 +3510,7 @@ def persistent_topk(
     device_props = torch.cuda.get_device_properties(device.index)
     num_sms = device_props.multi_processor_count
     max_smem_per_block = device_props.shared_memory_per_block_optin
-    max_buffer_items = max_smem_per_block >= 149520 ? 4096 : 2048
+    max_buffer_items = 4096 if max_smem_per_block >= 149520 else 2048
     launch_persistent_topk(
         logits,
         seq_lens,
