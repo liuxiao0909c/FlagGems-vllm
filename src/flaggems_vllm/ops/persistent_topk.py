@@ -723,7 +723,8 @@ def _exact_topk_rescan(
         warp_total = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
         warps = tl.arange(0, NUM_WARPS)
         lanes = tl.arange(0, WARP_SIZE)
-        val = tl.where(lanes[None, :] > warps[:, None], warp_total[None, :], 0)
+        #val = tl.where(lanes[None, :] > warps[:, None], warp_total[None, :], 0)
+        val = tl.where(lanes[None, :] > warps[:, None], warp_total[:, None], 0)
         warps_before = tl.sum(val, axis=-1)
         # exclusive suffix sum
         count_above = (warps_before[:, None] + warp_total[:, None] - warp_inc).reshape(
