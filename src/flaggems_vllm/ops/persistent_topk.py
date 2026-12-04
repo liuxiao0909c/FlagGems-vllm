@@ -2982,7 +2982,195 @@ def _histogram_4096_topk(
     num_above = tl.load(s_above_count_ptr)
     num_equal = tl.load(s_equal_count_ptr)
     need_tie = num_equal + num_above > TOPK
-    if need_tie & (num_equal > TOPK):
+    if not (need_tie & (num_equal > TOPK)):
+        for i in range(vec_cnt):
+            vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
+            #x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
+            x = tl.load(row_input + vec_offs)
+            _histogram_4096_scatter(
+                x,
+                vec_offs,
+                tl.full([LOAD_SIZE], 1, dtype=tl.int1),
+                zeros_vec,
+                row_output,
+                s_counter_gt_ptr,
+                s_counter_eq_ptr,
+                s_tie_idx_ptr,
+                s_tie_score_ptr,
+                thr_bin,
+                num_above,
+                need_tie,
+                HIST_BITS,
+                TOPK,
+            )
+        for i in range(tail_cnt):
+            tail_offs = LOAD_SIZE * vec_cnt + tl.arange(0, BLOCK_SIZE) + BLOCK_SIZE * i
+            #x = tl.load(
+            #    s_cache_ptr + tail_offs, mask=tail_offs < length, other=float("-inf")
+            #).to(tl.float32, bitcast=True)
+            x = tl.load(row_input + tail_offs, mask=tail_offs < length, other=float("-inf"))
+            _histogram_4096_scatter(
+                x,
+                tail_offs,
+                tail_offs < length,
+                zeros,
+                row_output,
+                s_counter_gt_ptr,
+                s_counter_eq_ptr,
+                s_tie_idx_ptr,
+                s_tie_score_ptr,
+                thr_bin,
+                num_above,
+                need_tie,
+                HIST_BITS,
+                TOPK,
+            )
+
+        if not need_tie:
+            return
+        tl.debug_barrier()
+        num_ties = tl.minimum(num_equal, TOPK)
+        topk_remain = TOPK - num_above
+        if num_ties <= WARP_SIZE:
+            tie_id = tl.load(
+                s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=BLOCK_SIZE * ELEMS_PER_THREAD,
+            )
+            tie_score = tl.load(
+                s_tie_score_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=float("-inf"),
+            )
+            target_id = tl.load(
+                s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=0,
+            )
+            target_score = tl.load(
+                s_tie_score_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=float("inf"),
+            )
+            if SMEM_MASK_LOAD_ISSUE:
+                tie_id = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id, BLOCK_SIZE * ELEMS_PER_THREAD)
+                tie_score = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score, float("-inf"))
+                target_score = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score, float("inf"))
+            pred = (tie_score[None, :] > target_score[:, None]) | (
+                (tie_score[None, :] == target_score[:, None])
+                & (tie_id[None, :] < target_id[:, None])
+            )
+            gt_cnt = tl.sum(pred.to(tl.int32), axis=-1)
+            tl.store(
+                row_output + num_above + gt_cnt,
+                target_id,
+                mask=(gt_cnt < topk_remain) & (tl.arange(0, WARP_SIZE) < num_ties),
+            )
+        elif num_ties <= WARP_SIZE * 2:
+            tie_id0 = tl.load(
+                s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=BLOCK_SIZE * ELEMS_PER_THREAD,
+            )
+            tie_score0 = tl.load(
+                s_tie_score_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=float("-inf"),
+            )
+            tie_id1 = tl.load(
+                s_tie_idx_ptr + WARP_SIZE + tl.arange(0, WARP_SIZE),
+                mask=(WARP_SIZE + tl.arange(0, WARP_SIZE)) < num_ties,
+                other=BLOCK_SIZE * ELEMS_PER_THREAD,
+            )
+            tie_score1 = tl.load(
+                s_tie_score_ptr + WARP_SIZE + tl.arange(0, WARP_SIZE),
+                mask=(WARP_SIZE + tl.arange(0, WARP_SIZE)) < num_ties,
+                other=float("-inf"),
+            )
+            target_id0 = tl.load(
+                s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=0,
+            )
+            target_score0 = tl.load(
+                s_tie_score_ptr + tl.arange(0, WARP_SIZE),
+                mask=tl.arange(0, WARP_SIZE) < num_ties,
+                other=float("inf"),
+            )
+            if SMEM_MASK_LOAD_ISSUE:
+                tie_id0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id0, BLOCK_SIZE * ELEMS_PER_THREAD)
+                tie_score0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score0, float("-inf"))
+                tie_id1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id1, BLOCK_SIZE * ELEMS_PER_THREAD)
+                tie_score1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score1, float("-inf"))
+                target_score0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score0, float("inf"))
+            pred00 = (tie_score0[:, None] > target_score0[None, :]) | (
+                (tie_score0[:, None] == target_score0[None, :])
+                & (tie_id0[:, None] < target_id0[None, :])
+            )
+            r00 = tl.sum(pred00.to(tl.int32), axis=-1)
+            pred10 = (tie_score1[:, None] > target_score0[None, :]) | (
+                (tie_score1[:, None] == target_score0[None, :])
+                & (tie_id1[:, None] < target_id0[None, :])
+            )
+            r10 = tl.sum(pred10.to(tl.int32), axis=-1)
+            tl.store(
+                row_output + num_above + (r00 + r10),
+                target_id0,
+                mask=((r00 + r10) < topk_remain) & (tl.arange(0, WARP_SIZE) < num_ties),
+            )
+            target_id1 = tl.load(
+                s_tie_idx_ptr + WARP_SIZE + tl.arange(0, WARP_SIZE),
+                mask=(WARP_SIZE + tl.arange(0, WARP_SIZE)) < num_ties,
+                other=0,
+            )
+            target_score1 = tl.load(
+                s_tie_score_ptr + tl.arange(0, WARP_SIZE),
+                mask=(tl.arange(0, WARP_SIZE) + WARP_SIZE) < num_ties,
+                other=float("inf"),
+            )
+            if SMEM_MASK_LOAD_ISSUE:
+                target_score1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score1, float("inf"))
+
+            pred01 = (tie_score0[:, None] > target_score1[None, :]) | (
+                (tie_score0[:, None] == target_score1[None, :])
+                & (tie_id0[:, None] < target_id1[None, :])
+            )
+            r01 = tl.sum(pred01.to(tl.int32), axis=-1)
+            pred11 = (tie_score1[:, None] > target_score1[None, :]) | (
+                (tie_score1[:, None] == target_score1[None, :])
+                & (tie_id1[:, None] < target_id1[None, :])
+            )
+            r11 = tl.sum(pred11.to(tl.int32), axis=-1)
+            tl.store(
+                row_output + num_above + (r01 + r11),
+                target_id0,
+                mask=((r01 + r11) < topk_remain) & (tl.arange(0, WARP_SIZE) < num_ties),
+            )
+        else:
+            # TODO: adapt tie_handle and tie_handle_large in
+            # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh
+            # now use _per_row_cta_final_radix_select for 4-pass 8bit radix select
+            mask = tl.arange(0, TIE_CAPACITY) < num_equal
+            tie_ids = tl.load(s_tie_idx_ptr + tl.arange(0, TIE_CAPACITY), mask=mask)
+            tl.store(s_cache_ptr + tl.arange(0, TIE_CAPACITY), tie_ids, mask=mask)
+            tie_scores = tl.load(s_tie_score_ptr + tl.arange(0, TIE_CAPACITY), mask=mask)
+            tl.store(
+                s_histogram_ptr + TIE_CAPACITY + tl.arange(0, TIE_CAPACITY),
+                tie_scores.to(tl.uint32, bitcast=True),
+                mask=mask,
+            )
+            _per_row_cta_final_radix_select(
+                s_cache_ptr,  # hist_base_ptr
+                row_output,  # s_out_indices_ptr
+                s_equal_count_ptr,  # s_final_cnt_ptr
+                s_counter_gt_ptr,  # s_found_topk_values_ptr,
+                s_histogram_ptr,  # s_radix_count_ptr
+                TOPK,
+                BLOCK_SIZE,
+                TIE_CAPACITY,  # FINAL_SORT_ITEMS,
+                True,  # HAS_TLE
+            )
+    else:
         # TODO: call exact_topk_refine_registers first as
         # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh#L638
         _exact_topk_rescan(
@@ -3002,195 +3190,7 @@ def _histogram_4096_topk(
             VEC_SIZE,
             BLOCK_SIZE,
         )
-        return
 
-    for i in range(vec_cnt):
-        vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
-        #x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
-        x = tl.load(row_input + vec_offs)
-        _histogram_4096_scatter(
-            x,
-            vec_offs,
-            tl.full([LOAD_SIZE], 1, dtype=tl.int1),
-            zeros_vec,
-            row_output,
-            s_counter_gt_ptr,
-            s_counter_eq_ptr,
-            s_tie_idx_ptr,
-            s_tie_score_ptr,
-            thr_bin,
-            num_above,
-            need_tie,
-            HIST_BITS,
-            TOPK,
-        )
-    for i in range(tail_cnt):
-        tail_offs = LOAD_SIZE * vec_cnt + tl.arange(0, BLOCK_SIZE) + BLOCK_SIZE * i
-        #x = tl.load(
-        #    s_cache_ptr + tail_offs, mask=tail_offs < length, other=float("-inf")
-        #).to(tl.float32, bitcast=True)
-        x = tl.load(row_input + tail_offs, mask=tail_offs < length, other=float("-inf"))
-        _histogram_4096_scatter(
-            x,
-            tail_offs,
-            tail_offs < length,
-            zeros,
-            row_output,
-            s_counter_gt_ptr,
-            s_counter_eq_ptr,
-            s_tie_idx_ptr,
-            s_tie_score_ptr,
-            thr_bin,
-            num_above,
-            need_tie,
-            HIST_BITS,
-            TOPK,
-        )
-
-    if not need_tie:
-        return
-    tl.debug_barrier()
-    num_ties = tl.minimum(num_equal, TOPK)
-    topk_remain = TOPK - num_above
-    if num_ties <= WARP_SIZE:
-        tie_id = tl.load(
-            s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=BLOCK_SIZE * ELEMS_PER_THREAD,
-        )
-        tie_score = tl.load(
-            s_tie_score_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=float("-inf"),
-        )
-        target_id = tl.load(
-            s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=0,
-        )
-        target_score = tl.load(
-            s_tie_score_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=float("inf"),
-        )
-        if SMEM_MASK_LOAD_ISSUE:
-            tie_id = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id, BLOCK_SIZE * ELEMS_PER_THREAD)
-            tie_score = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score, float("-inf"))
-            target_score = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score, float("inf"))
-        pred = (tie_score[None, :] > target_score[:, None]) | (
-            (tie_score[None, :] == target_score[:, None])
-            & (tie_id[None, :] < target_id[:, None])
-        )
-        gt_cnt = tl.sum(pred.to(tl.int32), axis=-1)
-        tl.store(
-            row_output + num_above + gt_cnt,
-            target_id,
-            mask=(gt_cnt < topk_remain) & (tl.arange(0, WARP_SIZE) < num_ties),
-        )
-    elif num_ties <= WARP_SIZE * 2:
-        tie_id0 = tl.load(
-            s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=BLOCK_SIZE * ELEMS_PER_THREAD,
-        )
-        tie_score0 = tl.load(
-            s_tie_score_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=float("-inf"),
-        )
-        tie_id1 = tl.load(
-            s_tie_idx_ptr + WARP_SIZE + tl.arange(0, WARP_SIZE),
-            mask=(WARP_SIZE + tl.arange(0, WARP_SIZE)) < num_ties,
-            other=BLOCK_SIZE * ELEMS_PER_THREAD,
-        )
-        tie_score1 = tl.load(
-            s_tie_score_ptr + WARP_SIZE + tl.arange(0, WARP_SIZE),
-            mask=(WARP_SIZE + tl.arange(0, WARP_SIZE)) < num_ties,
-            other=float("-inf"),
-        )
-        target_id0 = tl.load(
-            s_tie_idx_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=0,
-        )
-        target_score0 = tl.load(
-            s_tie_score_ptr + tl.arange(0, WARP_SIZE),
-            mask=tl.arange(0, WARP_SIZE) < num_ties,
-            other=float("inf"),
-        )
-        if SMEM_MASK_LOAD_ISSUE:
-            tie_id0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id0, BLOCK_SIZE * ELEMS_PER_THREAD)
-            tie_score0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score0, float("-inf"))
-            tie_id1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_id1, BLOCK_SIZE * ELEMS_PER_THREAD)
-            tie_score1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, tie_score1, float("-inf"))
-            target_score0 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score0, float("inf"))
-        pred00 = (tie_score0[:, None] > target_score0[None, :]) | (
-            (tie_score0[:, None] == target_score0[None, :])
-            & (tie_id0[:, None] < target_id0[None, :])
-        )
-        r00 = tl.sum(pred00.to(tl.int32), axis=-1)
-        pred10 = (tie_score1[:, None] > target_score0[None, :]) | (
-            (tie_score1[:, None] == target_score0[None, :])
-            & (tie_id1[:, None] < target_id0[None, :])
-        )
-        r10 = tl.sum(pred10.to(tl.int32), axis=-1)
-        tl.store(
-            row_output + num_above + (r00 + r10),
-            target_id0,
-            mask=((r00 + r10) < topk_remain) & (tl.arange(0, WARP_SIZE) < num_ties),
-        )
-        target_id1 = tl.load(
-            s_tie_idx_ptr + WARP_SIZE + tl.arange(0, WARP_SIZE),
-            mask=(WARP_SIZE + tl.arange(0, WARP_SIZE)) < num_ties,
-            other=0,
-        )
-        target_score1 = tl.load(
-            s_tie_score_ptr + tl.arange(0, WARP_SIZE),
-            mask=(tl.arange(0, WARP_SIZE) + WARP_SIZE) < num_ties,
-            other=float("inf"),
-        )
-        if SMEM_MASK_LOAD_ISSUE:
-            target_score1 = tl.where(tl.arange(0, WARP_SIZE) < num_ties, target_score1, float("inf"))
-
-        pred01 = (tie_score0[:, None] > target_score1[None, :]) | (
-            (tie_score0[:, None] == target_score1[None, :])
-            & (tie_id0[:, None] < target_id1[None, :])
-        )
-        r01 = tl.sum(pred01.to(tl.int32), axis=-1)
-        pred11 = (tie_score1[:, None] > target_score1[None, :]) | (
-            (tie_score1[:, None] == target_score1[None, :])
-            & (tie_id1[:, None] < target_id1[None, :])
-        )
-        r11 = tl.sum(pred11.to(tl.int32), axis=-1)
-        tl.store(
-            row_output + num_above + (r01 + r11),
-            target_id0,
-            mask=((r01 + r11) < topk_remain) & (tl.arange(0, WARP_SIZE) < num_ties),
-        )
-    else:
-        # TODO: adapt tie_handle and tie_handle_large in
-        # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh
-        # now use _per_row_cta_final_radix_select for 4-pass 8bit radix select
-        mask = tl.arange(0, TIE_CAPACITY) < num_equal
-        tie_ids = tl.load(s_tie_idx_ptr + tl.arange(0, TIE_CAPACITY), mask=mask)
-        tl.store(s_cache_ptr + tl.arange(0, TIE_CAPACITY), tie_ids, mask=mask)
-        tie_scores = tl.load(s_tie_score_ptr + tl.arange(0, TIE_CAPACITY), mask=mask)
-        tl.store(
-            s_histogram_ptr + TIE_CAPACITY + tl.arange(0, TIE_CAPACITY),
-            tie_scores.to(tl.uint32, bitcast=True),
-            mask=mask,
-        )
-        _per_row_cta_final_radix_select(
-            s_cache_ptr,  # hist_base_ptr
-            row_output,  # s_out_indices_ptr
-            s_equal_count_ptr,  # s_final_cnt_ptr
-            s_counter_gt_ptr,  # s_found_topk_values_ptr,
-            s_histogram_ptr,  # s_radix_count_ptr
-            TOPK,
-            BLOCK_SIZE,
-            TIE_CAPACITY,  # FINAL_SORT_ITEMS,
-            True,  # HAS_TLE
-        )
 
 
 @triton.jit
