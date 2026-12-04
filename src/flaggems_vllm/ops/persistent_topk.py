@@ -2964,8 +2964,6 @@ def _histogram_4096_topk(
     VEC_SIZE: tl.constexpr,  # 4
     BLOCK_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,  # 8
-    row_id,
-    dump_buf,
 ):
     HIST_BITS: tl.constexpr = 12
     HIST_BINS: tl.constexpr = 1 << HIST_BITS  # 4096
@@ -3083,8 +3081,6 @@ def _histogram_4096_topk(
     local_sum = orig0 + orig1 + orig2 + orig3
     if BLOCK_SIZE == 512:
         local_sum += orig4 + orig5 + orig6 + orig7
-    tl.store(dump_buf + tl.arange(0, 4096), tl.load(s_histogram_ptr + tl.arange(0, 4096)))
-
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
@@ -3097,10 +3093,6 @@ def _histogram_4096_topk(
     val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
     prefix = tl.sum(val, axis=-1)
     prefix = (prefix[:, None] + warp_inc).reshape(BLOCK_SIZE) - local_sum
-    tl.store(dump_buf + 4096 * 1 + tl.arange(0, NUM_WARPS), warp_sum)
-    tl.store(dump_buf + 4096 * 2 + tl.arange(0, BLOCK_SIZE), warp_inc.reshape(BLOCK_SIZE))
-    tl.store(dump_buf + 4096 * 3 + tl.arange(0, BLOCK_SIZE), prefix)
-    tl.store(dump_buf + 4096 * 4 + tl.arange(0, NUM_WARPS * NUM_WARPS), val.reshape(NUM_WARPS * NUM_WARPS))
     # find threshold - scan 4 bins, accumulate prefix
     prefix += orig0
     above = length - prefix
@@ -3157,9 +3149,6 @@ def _histogram_4096_topk(
     num_above = tl.load(s_above_count_ptr)
     num_equal = tl.load(s_equal_count_ptr)
     need_tie = num_equal + num_above > TOPK
-    tl.store(dump_buf + 4096 * 5, thr_bin)
-    tl.store(dump_buf + 4096 * 5 + 1, num_above)
-    tl.store(dump_buf + 4096 * 5 + 2, num_equal)
     if need_tie & (num_equal > TOPK):
         # TODO: call exact_topk_refine_registers first as
         # https://github.com/vllm-project/vllm/blob/v0.34.0/csrc/topk_histogram_4096.cuh#L638
@@ -3379,7 +3368,6 @@ def _histogram_4096_topk_wrapper(
     VEC_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
-    dump_buf,
 ):
     row_id = tl.program_id(0).to(tl.int64)
     length = tl.load(seq_lens + row_id)
@@ -3387,7 +3375,6 @@ def _histogram_4096_topk_wrapper(
         # Short path
         row_input = tl.multiple_of(logits + row_id * stride, VEC_SIZE * 4)  # float-n
         row_output = output + row_id * TOPK
-        dump_buf += row_id * 4096
         _histogram_4096_topk(
             row_input,
             row_output,
@@ -3396,8 +3383,6 @@ def _histogram_4096_topk_wrapper(
             VEC_SIZE,
             BLOCK_SIZE,
             VECS_PER_THREAD,
-            row_id,
-            dump_buf,
         )
     else:
         # TODO: replace with non-short-path of filtered_topk_row in
@@ -3434,7 +3419,6 @@ def launch_histogram_4096_topk(
     elif stride % 2 == 0:
         vec_size = 2
 
-    dump_buf = torch.zeros([num_rows, 4096], dtype=torch.uint32, device=logits.device)
     _histogram_4096_topk_wrapper[(num_rows,)](
         logits,
         output,
@@ -3444,10 +3428,8 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        dump_buf,
         num_warps=NUM_WARPS,
     )
-    import pdb; pdb.set_trace()
 
 
 def launch_per_row_cta_topk(
