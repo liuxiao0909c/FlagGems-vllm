@@ -2904,7 +2904,7 @@ def _histogram_4096_topk(
     for i in range(vec_cnt):
         vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
         x = tl.load(row_input + vec_offs)
-        tl.store(s_cache_ptr + vec_offs, x.to(tl.uint32, bitcast=True))
+        #tl.store(s_cache_ptr + vec_offs, x.to(tl.uint32, bitcast=True))
         bins = _extract_coarse_bin_N(x, HIST_BITS)
         tl.atomic_add(
             s_histogram_ptr + bins,
@@ -2916,11 +2916,11 @@ def _histogram_4096_topk(
     for j in range(tail_cnt):
         tail_offs = LOAD_SIZE * vec_cnt + tl.arange(0, BLOCK_SIZE) + BLOCK_SIZE * j
         x = tl.load(row_input + tail_offs, mask=tail_offs < length, other=float("-inf"))
-        tl.store(
-            s_cache_ptr + tail_offs,
-            x.to(tl.uint32, bitcast=True),
-            mask=tail_offs < length,
-        )
+        #tl.store(
+        #    s_cache_ptr + tail_offs,
+        #    x.to(tl.uint32, bitcast=True),
+        #    mask=tail_offs < length,
+        #)
         bins = _extract_coarse_bin_N(x, HIST_BITS)
         tl.atomic_add(
             s_histogram_ptr + bins,
@@ -2930,6 +2930,7 @@ def _histogram_4096_topk(
             scope="cta",
         )
     tl.debug_barrier()
+    return
 
     if not NEED_REDUNDANT_MASK:
         orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
