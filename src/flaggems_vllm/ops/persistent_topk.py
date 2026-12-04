@@ -3085,10 +3085,12 @@ def _histogram_4096_topk(
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
     )
-    warps = tl.arange(0, NUM_WARPS)
-    lanes = tl.arange(0, WARP_SIZE)
+    #warps = tl.arange(0, NUM_WARPS)
+    #lanes = tl.arange(0, WARP_SIZE)
     #val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
-    val = tl.where(lanes[None, :] < warps[:, None], warp_sum[:, None], 0)
+    warps = tl.arange(0, NUM_WARPS)
+    lanes = tl.arange(0, NUM_WARPS)
+    val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
     prefix = tl.sum(val, axis=-1)
     prefix = (prefix[:, None] + warp_inc).reshape(BLOCK_SIZE) - local_sum
     # find threshold - scan 4 bins, accumulate prefix
