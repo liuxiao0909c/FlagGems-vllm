@@ -2885,14 +2885,14 @@ def _histogram_4096_topk(
         nv_mma_shared_layout=False,
     )
     s_tie_score_ptr = tle.gpu.local_ptr(s_tie_score, (0,))
-    s_cache = tle.gpu.alloc(
-        [CACHE_SIZE],
-        dtype=tl.uint32,
-        layout=None,
-        scope=tle.gpu.smem,
-        nv_mma_shared_layout=False,
-    )
-    s_cache_ptr = tle.gpu.local_ptr(s_cache, (0,))
+    #s_cache = tle.gpu.alloc(
+    #    [CACHE_SIZE],
+    #    dtype=tl.uint32,
+    #    layout=None,
+    #    scope=tle.gpu.smem,
+    #    nv_mma_shared_layout=False,
+    #)
+    #s_cache_ptr = tle.gpu.local_ptr(s_cache, (0,))
 
     tl.store(s_histogram_ptr + tl.arange(0, HIST_BINS), 0)
     tl.store(s_counter_gt_ptr + zeros, 0, mask=tl.arange(0, BLOCK_SIZE) == 0)
@@ -2930,7 +2930,6 @@ def _histogram_4096_topk(
             scope="cta",
         )
     tl.debug_barrier()
-    return
 
     if not NEED_REDUNDANT_MASK:
         orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
@@ -2943,8 +2942,6 @@ def _histogram_4096_topk(
         orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
         orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
     local_sum = orig0 + orig1 + orig2 + orig3
-    tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), local_sum, mask=tl.arange(0, BLOCK_SIZE)==0)
-    return
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
@@ -3009,7 +3006,8 @@ def _histogram_4096_topk(
 
     for i in range(vec_cnt):
         vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
-        x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
+        #x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
+        x = tl.load(row_input + vec_offs)
         _histogram_4096_scatter(
             x,
             vec_offs,
@@ -3028,9 +3026,10 @@ def _histogram_4096_topk(
         )
     for i in range(tail_cnt):
         tail_offs = LOAD_SIZE * vec_cnt + tl.arange(0, BLOCK_SIZE) + BLOCK_SIZE * i
-        x = tl.load(
-            s_cache_ptr + tail_offs, mask=tail_offs < length, other=float("-inf")
-        ).to(tl.float32, bitcast=True)
+        #x = tl.load(
+        #    s_cache_ptr + tail_offs, mask=tail_offs < length, other=float("-inf")
+        #).to(tl.float32, bitcast=True)
+        x = tl.load(row_input + tail_offs, mask=tail_offs < length, other=float("-inf"))
         _histogram_4096_scatter(
             x,
             tail_offs,
