@@ -20,6 +20,12 @@ import triton.language as tl
 
 from flaggems_vllm.utils.triton_version_utils import has_triton_tle
 
+THREADS_PER_BLOCK = 1024
+SUPPORT_TLE_CUMSUM = tl.constexpr(True)
+NEED_REDUNDANT_MASK = tl.constexpr(False)
+SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
+WARP_SIZE = tl.constexpr(32)
+
 if has_triton_tle(3, 6, 0):
     try:
         import triton.experimental.tle.language as tle
@@ -28,32 +34,19 @@ if has_triton_tle(3, 6, 0):
 
         HAS_TLE = True
         if runtime.device.vendor_name == "metax":
+            THREADS_PER_BLOCK = 512
             SUPPORT_TLE_CUMSUM = tl.constexpr(False)
             NEED_REDUNDANT_MASK = tl.constexpr(True)
-            MAX_WARPS = 8
             # refer to https://github.com/flagos-ai/FlagTree/issues/1865
             SMEM_MASK_LOAD_ISSUE = tl.constexpr(True)
-        else:
-            SUPPORT_TLE_CUMSUM = tl.constexpr(True)
-            NEED_REDUNDANT_MASK = tl.constexpr(False)
-            MAX_WARPS = 32
-            SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
+            WARP_SIZE = tl.constexpr(64)
     except ImportError:
         tle = None
         HAS_TLE = False
-        SUPPORT_TLE_CUMSUM = tl.constexpr(False)
-        NEED_REDUNDANT_MASK = tl.constexpr(False)
-        MAX_WARPS = 32
-        SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
 else:
     tle = None
     HAS_TLE = False
-    SUPPORT_TLE_CUMSUM = tl.constexpr(False)
-    NEED_REDUNDANT_MASK = tl.constexpr(False)
-    MAX_WARPS = 32
-    SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
 
-THREADS_PER_BLOCK = 1024
 RADIX = 256
 MEDIUN_HIST_BYTES = 2 * (RADIX + 128) * 4  # 3072
 MEDIUM_SCALARS_BYTES = 5 * 4  # 20
@@ -595,15 +588,14 @@ def _exact_topk_rescan(
     BINS_PER_THREAD: tl.constexpr = HISTOGRAM_BINS // BLOCK_SIZE  # 2
     SMEM_SMALL_BYTES: tl.constexpr = ((2048 + 5) * 4 + 127) // 128 * 128  # 8320
     ROUNDS: tl.constexpr = 3
-    WARP_SIZE: tl.constexpr = 32
-    NUM_WARPS: tl.constexpr = 32
+    NUM_WARPS: tl.constexpr = BLOCK_SIZE // WARP_SIZE
     EXACT_CANDIDATE_OFFSET: tl.constexpr = SMEM_SMALL_BYTES // 4  # 2080
     LOAD_SIZE: tl.constexpr = BLOCK_SIZE * VEC_SIZE  # 4096
     INT32_MAX: tl.constexpr = 2147483647
     zeros = tl.zeros([BLOCK_SIZE], dtype=tl.int32)
     zeros_vec = tl.zeros([LOAD_SIZE], dtype=tl.int32)
 
-    tl.static_assert(BLOCK_SIZE == 1024)
+    tl.static_assert((BLOCK_SIZE == 1024) | (BLOCK_SIZE == 512))
     tl.static_assert(
         EXACT_CANDIDATE_OFFSET + FINAL_CANDIDATE_CAPACITY <= SMEM_SIZE,
         "FINAL_CANDIDATE_CAPACITY overflow",
@@ -694,10 +686,35 @@ def _exact_topk_rescan(
         if not NEED_REDUNDANT_MASK:
             count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD)
             count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1)
+            if BLOCK_SIZE == 512:
+                count2 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2)
+                count3 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3)
         else:
-            count0 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
-            count1 = tl.load(histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+            count0 = tl.load(
+                histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD,
+                mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE,
+                other=0,
+            )
+            count1 = tl.load(
+                histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1,
+                mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE,
+                other=0,
+            )
+            if BLOCK_SIZE == 512:
+                count2 = tl.load(
+                    histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2,
+                    mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE,
+                    other=0,
+                )
+                count3 = tl.load(
+                    histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3,
+                    mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE,
+                    other=0,
+                )
+
         local_sum = count0 + count1
+        if BLOCK_SIZE == 512:
+            local_sum += count2 + count3
         remaining = tl.load(remaining_ptr)
         tl.debug_barrier()
         warp_inc = tl.cumsum(
@@ -712,19 +729,35 @@ def _exact_topk_rescan(
         count_above = (warps_before[:, None] + warp_total[:, None] - warp_inc).reshape(
             BLOCK_SIZE
         )
+        if BLOCK_SIZE == 512:
+            mask3 = (count_above < remaining) & (count_above + count3 >= remaining)
+            bins3 = tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3
+            tl.store(remaining_ptr + zeros, remaining - count_above, mask=mask3)
+            tl.store(prefix_ptr + zeros, prefix | (bins3 << shift_bits), mask=mask3)
+            if FINAL_CANDIDATE_CAPACITY > 0:
+                tl.store(pivot_count_ptr + zeros, count3, mask=mask3)
+            count_above += count3
+
+            mask2 = (count_above < remaining) & (count_above + count2 >= remaining)
+            bins2 = tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2
+            tl.store(remaining_ptr + zeros, remaining - count_above, mask=mask2)
+            tl.store(prefix_ptr + zeros, prefix | (bins2 << shift_bits), mask=mask2)
+            if FINAL_CANDIDATE_CAPACITY > 0:
+                tl.store(pivot_count_ptr + zeros, count2, mask=mask2)
+            count_above += count2
+
         mask1 = (count_above < remaining) & (count_above + count1 >= remaining)
         bins1 = tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1
         tl.store(remaining_ptr + zeros, remaining - count_above, mask=mask1)
         tl.store(prefix_ptr + zeros, prefix | (bins1 << shift_bits), mask=mask1)
-
         if FINAL_CANDIDATE_CAPACITY > 0:
             tl.store(pivot_count_ptr + zeros, count1, mask=mask1)
         count_above += count1
+
         mask0 = (count_above < remaining) & (count_above + count0 >= remaining)
         bins0 = tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD
         tl.store(remaining_ptr + zeros, remaining - count_above, mask=mask0)
         tl.store(prefix_ptr + zeros, prefix | (bins0 << shift_bits), mask=mask0)
-
         if FINAL_CANDIDATE_CAPACITY > 0:
             tl.store(pivot_count_ptr + zeros, count0, mask=mask0)
         tl.debug_barrier()
@@ -885,7 +918,8 @@ def _histogram_medium_topk(
     #MAX_BUFFERED_ITEMS: tl.constexpr = 4096
     LOAD_SIZE: tl.constexpr = BLOCK_SIZE * VEC_SIZE  # 4096
     HIST_BINS: tl.constexpr = 1024
-    MEDIUM_HIST_BYTES: tl.constexpr = (HIST_BINS + 1) * 4  # 4100
+    HIST_BINS_PER_THREAD: tl.constexpr = HIST_BINS // BLOCK_SIZE
+    MEDIUM_HIST_BYTES: tl.constexpr = (HIST_BINS + HIST_BINS_PER_THREAD) * 4  # 4100
     MEDIUM_SCALARS_BYTES: tl.constexpr = 5 * 4  # 20
     MEDIUM_HEADER_BYTES: tl.constexpr = (
         (MEDIUM_HIST_BYTES + MEDIUM_SCALARS_BYTES + 127) // 128 * 128
@@ -894,13 +928,12 @@ def _histogram_medium_topk(
         MEDIUM_HEADER_BYTES + 2 * MAX_BUFFERED_ITEMS * 4
     )  # 36992
     COARSE_BINS: tl.constexpr = 4096
-    BINS_PER_THREAD: tl.constexpr = COARSE_BINS // BLOCK_SIZE  # 4
-    NUM_WARPS: tl.constexpr = 32
-    WARP_SIZE: tl.constexpr = 32
+    COARSE_BINS_PER_THREAD: tl.constexpr = COARSE_BINS // BLOCK_SIZE  # 4
+    NUM_WARPS: tl.constexpr = BLOCK_SIZE // WARP_SIZE
     zeros = tl.zeros([BLOCK_SIZE], dtype=tl.int32)
     zeros_vec = tl.zeros([LOAD_SIZE], dtype=tl.int32)
 
-    tl.static_assert(BLOCK_SIZE == 1024)
+    tl.static_assert((BLOCK_SIZE == 1024) | (BLOCK_SIZE == 512))
     tl.static_assert(SMEM_MEDIUM_BYTES // 4 < SMEM_SIZE, "SMEM_MEDIUM_BYTES overflow")
     shared_histogram_ptr = smem_ptr
     shared_output_count_ptr = shared_histogram_ptr + MEDIUM_HIST_BYTES // 4
@@ -913,7 +946,7 @@ def _histogram_medium_topk(
     buffered_indices1_ptr = buffered_indices0_ptr + MAX_BUFFERED_ITEMS
     # reuse buffered_indices0_ptr as coarse_histogram
     tl.static_assert(
-        MEDIUM_HEADER_BYTES // 4 + COARSE_BINS + BINS_PER_THREAD < SMEM_SIZE,
+        MEDIUM_HEADER_BYTES // 4 + COARSE_BINS + COARSE_BINS_PER_THREAD < SMEM_SIZE,
         "COARSE_BINS overflow",
     )
     coarse_histogram_ptr = (
@@ -926,8 +959,8 @@ def _histogram_medium_topk(
     tl.store(
         coarse_histogram_ptr + COARSE_BINS + tl.arange(0, BLOCK_SIZE),
         0,
-        mask=tl.arange(0, BLOCK_SIZE) < BINS_PER_THREAD,
-    )  # BINS_PER_THREAD
+        mask=tl.arange(0, BLOCK_SIZE) < COARSE_BINS_PER_THREAD,
+    )  # COARSE_BINS_PER_THREAD
     tl.debug_barrier()
 
     vec_cnt = seq_len // LOAD_SIZE
@@ -959,17 +992,33 @@ def _histogram_medium_topk(
     tl.debug_barrier()
 
     # select_coarse_bin
-    count0 = tl.load(coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD)
+    count0 = tl.load(coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD)
     count1 = tl.load(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 1
     )
     count2 = tl.load(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 2
     )
     count3 = tl.load(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 3
     )
+    if BLOCK_SIZE == 512:
+        count4 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 4
+        )
+        count5 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 5
+        )
+        count6 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 6
+        )
+        count7 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 7
+        )
+
     local_sum = count0 + count1 + count2 + count3
+    if BLOCK_SIZE == 512:
+        local_sum += count4 + count5 + count6 + count7
     tl.debug_barrier()
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
@@ -981,53 +1030,109 @@ def _histogram_medium_topk(
     val = tl.where(lanes[None, :] < warps[:, None], warp_total[None, :], 0)
     warps_before = tl.sum(val, axis=-1)
     suffix0 = (total - warps_before[:, None] - warp_inc).reshape(BLOCK_SIZE) + local_sum
-    tl.store(coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, suffix0)
+    tl.store(coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD, suffix0)
     suffix1 = suffix0 - count0
     tl.store(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, suffix1
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 1, suffix1
     )
     suffix2 = suffix1 - count1
     tl.store(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2, suffix2
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 2, suffix2
     )
     suffix3 = suffix2 - count2
     tl.store(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3, suffix3
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 3, suffix3
     )
+    if BLOCK_SIZE == 512:
+        suffix4 = suffix3 - count3
+        tl.store(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 4, suffix4
+        )
+        suffix5 = suffix4 - count4
+        tl.store(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 5, suffix5
+        )
+        suffix6 = suffix5 - count5
+        tl.store(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 6, suffix6
+        )
+        suffix7 = suffix6 - count6
+        tl.store(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 7, suffix7
+        )
+
     tl.debug_barrier()
     mask = (suffix0 > TOPK) & (suffix1 <= TOPK)
     tl.store(
         shared_threshold_bin_ptr + zeros,
-        tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD,
+        tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD,
         mask,
     )
     suffix2 = tl.load(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 2
     )
     mask = (suffix1 > TOPK) & (suffix2 <= TOPK)
     tl.store(
         shared_threshold_bin_ptr + zeros,
-        tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1,
+        tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 1,
         mask,
     )
     suffix3 = tl.load(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 3
     )
     mask = (suffix2 > TOPK) & (suffix3 <= TOPK)
     tl.store(
         shared_threshold_bin_ptr + zeros,
-        tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2,
+        tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 2,
         mask,
     )
     suffix4 = tl.load(
-        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 4
+        coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 4
     )
     mask = (suffix3 > TOPK) & (suffix4 <= TOPK)
     tl.store(
         shared_threshold_bin_ptr + zeros,
-        tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3,
+        tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 3,
         mask,
     )
+    if BLOCK_SIZE == 512:
+        suffix5 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 5
+        )
+        mask = (suffix4 > TOPK) & (suffix5 <= TOPK)
+        tl.store(
+            shared_threshold_bin_ptr + zeros,
+            tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 4,
+            mask,
+        )
+        suffix6 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 6
+        )
+        mask = (suffix5 > TOPK) & (suffix6 <= TOPK)
+        tl.store(
+            shared_threshold_bin_ptr + zeros,
+            tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 5,
+            mask,
+        )
+        suffix7 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 7
+        )
+        mask = (suffix6 > TOPK) & (suffix7 <= TOPK)
+        tl.store(
+            shared_threshold_bin_ptr + zeros,
+            tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 6,
+            mask,
+        )
+        suffix8 = tl.load(
+            coarse_histogram_ptr + tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 8
+        )
+        mask = (suffix7 > TOPK) & (suffix8 <= TOPK)
+        tl.store(
+            shared_threshold_bin_ptr + zeros,
+            tl.arange(0, BLOCK_SIZE) * COARSE_BINS_PER_THREAD + 7,
+            mask,
+        )
+        
     tl.debug_barrier()
 
     threshold_bin = tl.load(shared_threshold_bin_ptr)
@@ -1096,7 +1201,7 @@ def _histogram_medium_topk(
     tl.store(
         shared_histogram_ptr + HIST_BINS + tl.arange(0, BLOCK_SIZE),
         0,
-        mask=tl.arange(0, BLOCK_SIZE) == 0,
+        mask=tl.arange(0, BLOCK_SIZE) < HIST_BINS_PER_THREAD,
     )
     tl.debug_barrier()
     for i in range(vec_cnt):
@@ -1181,7 +1286,13 @@ def _histogram_medium_topk(
         raw_buffered = tl.load(src_buffered_count_ptr)
         num_buffered = tl.minimum(raw_buffered, MAX_BUFFERED_ITEMS)
 
-        local_sum = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE))
+        
+        if BLOCK_SIZE == 512:
+            count0 = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD)
+            count1 = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD + 1)
+            local_sum = count0 + count1
+        else:
+            local_sum = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE))
         tl.debug_barrier()
         warp_inc = tl.cumsum(
             local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
@@ -1195,13 +1306,27 @@ def _histogram_medium_topk(
         suffix0 = (total - warps_before[:, None] - warp_inc).reshape(
             BLOCK_SIZE
         ) + local_sum
-        tl.store(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE), suffix0)
+        if BLOCK_SIZE == 512:
+            tl.store(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD, suffix0)
+            suffix1 = suffix0 - count0
+            tl.store(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD + 1, suffix1)
+        else:
+            tl.store(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE), suffix0)
         tl.debug_barrier()
-        suffix1 = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) + 1)
-        mask = (suffix0 > remaining_k) & (suffix1 <= remaining_k)
-        tl.store(shared_threshold_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE), mask=mask)
-        tl.store(dst_buffered_count_ptr + zeros, 0, mask=mask)
-        tl.store(shared_final_k_ptr + zeros, remaining_k - suffix1, mask=mask)
+        if BLOCK_SIZE == 512:
+            mask = (suffix0 > remaining_k) & (suffix1 <= remaining_k)
+            tl.store(shared_threshold_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD, mask)
+            tl.store(shared_final_k_ptr + zeros, remaining_k - suffix1, mask=mask)
+            suffix2 = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD + 2)
+            mask = (suffix1 > remaining_k) & (suffix2 <= remaining_k)
+            tl.store(shared_threshold_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * HIST_BINS_PER_THREAD + 1, mask)
+            tl.store(shared_final_k_ptr + zeros, remaining_k - suffix2, mask=mask)
+        else:
+            suffix1 = tl.load(shared_histogram_ptr + tl.arange(0, BLOCK_SIZE) + 1)
+            mask = (suffix0 > remaining_k) & (suffix1 <= remaining_k)
+            tl.store(shared_threshold_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE), mask=mask)
+            tl.store(shared_final_k_ptr + zeros, remaining_k - suffix1, mask=mask)
+        tl.store(dst_buffered_count_ptr + zeros, 0, mask=tl.arange(0, BLOCK_SIZE) == 0)
         tl.debug_barrier()
 
         threshold_bin = tl.load(shared_threshold_bin_ptr)
@@ -1239,7 +1364,7 @@ def _histogram_medium_topk(
         tl.store(
             shared_histogram_ptr + HIST_BINS + tl.arange(0, BLOCK_SIZE),
             0,
-            mask=tl.arange(0, BLOCK_SIZE) == 0,
+            mask=tl.arange(0, BLOCK_SIZE) < HIST_BINS_PER_THREAD,
         )
         tl.debug_barrier()
         for j in range(iter_cnt):
@@ -2841,9 +2966,9 @@ def _histogram_4096_topk(
 ):
     HIST_BITS: tl.constexpr = 12
     HIST_BINS: tl.constexpr = 1 << HIST_BITS  # 4096
+    BINS_PER_THREAD: tl.constexpr = HIST_BINS // BLOCK_SIZE  # 4
     LOAD_SIZE: tl.constexpr = BLOCK_SIZE * VEC_SIZE  # 4096
     ELEMS_PER_THREAD: tl.constexpr = VECS_PER_THREAD * VEC_SIZE  # 32
-    WARP_SIZE: tl.constexpr = 32
     NUM_WARPS: tl.constexpr = BLOCK_SIZE // WARP_SIZE  # 32
     MAX_TIES: tl.constexpr = 1024
     TIE_CAPACITY: tl.constexpr = max(TOPK, MAX_TIES)
@@ -2851,7 +2976,7 @@ def _histogram_4096_topk(
     zeros = tl.zeros([BLOCK_SIZE], dtype=tl.int32)
     zeros_vec = tl.zeros([LOAD_SIZE], dtype=tl.int32)
 
-    tl.static_assert(BLOCK_SIZE == 1024)
+    tl.static_assert((BLOCK_SIZE == 1024) | (BLOCK_SIZE == 512))
     # alloc smem
     s_scalar = tle.gpu.alloc(
         [8],
@@ -2932,16 +3057,29 @@ def _histogram_4096_topk(
     tl.debug_barrier()
 
     if not NEED_REDUNDANT_MASK:
-        orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
-        orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1)
-        orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2)
-        orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3)
+        orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD)
+        orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1)
+        orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2)
+        orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3)
+        if BLOCK_SIZE == 512:
+            orig4 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 4)
+            orig5 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 7)
+            orig6 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 6)
+            orig7 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 7)
     else:
-        orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
-        orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
-        orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
-        orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+        if BLOCK_SIZE == 512:
+            orig4 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 4, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+            orig5 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 5, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+            orig6 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 6, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+            orig7 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 7, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
+
     local_sum = orig0 + orig1 + orig2 + orig3
+    if BLOCK_SIZE == 512:
+        local_sum += orig4 + orig5 + orig6 + orig7
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
@@ -2955,27 +3093,52 @@ def _histogram_4096_topk(
     prefix += orig0
     above = length - prefix
     mask = (above < TOPK) & (above + orig0 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE, mask)
+    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig0, mask)
     prefix += orig1
     above = length - prefix
     mask = (above < TOPK) & (above + orig1 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1, mask)
+    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig1, mask)
     prefix += orig2
     above = length - prefix
     mask = (above < TOPK) & (above + orig2 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask)
+    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig2, mask)
     prefix += orig3
     above = length - prefix
     mask = (above < TOPK) & (above + orig3 >= TOPK)
-    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask)
+    tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 3, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig3, mask)
+    if BLOCK_SIZE == 512:
+        prefix += orig4
+        above = length - prefix
+        mask = (above < TOPK) & (above + orig4 >= TOPK)
+        tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 4, mask)
+        tl.store(s_above_count_ptr + zeros, above, mask)
+        tl.store(s_equal_count_ptr + zeros, orig4, mask)
+        prefix += orig5
+        above = length - prefix
+        mask = (above < TOPK) & (above + orig5 >= TOPK)
+        tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 5, mask)
+        tl.store(s_above_count_ptr + zeros, above, mask)
+        tl.store(s_equal_count_ptr + zeros, orig5, mask)
+        prefix += orig6
+        above = length - prefix
+        mask = (above < TOPK) & (above + orig6 >= TOPK)
+        tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 6, mask)
+        tl.store(s_above_count_ptr + zeros, above, mask)
+        tl.store(s_equal_count_ptr + zeros, orig6, mask)
+        prefix += orig7
+        above = length - prefix
+        mask = (above < TOPK) & (above + orig7 >= TOPK)
+        tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 7, mask)
+        tl.store(s_above_count_ptr + zeros, above, mask)
+        tl.store(s_equal_count_ptr + zeros, orig7, mask)
     tl.debug_barrier()
 
     thr_bin = tl.load(s_bin_ptr)
@@ -3261,7 +3424,7 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        num_warps=min(MAX_WARPS, NUM_WARPS),
+        num_warps=NUM_WARPS,
     )
 
 
@@ -3287,7 +3450,7 @@ def launch_per_row_cta_topk(
         TOPKP=max(k, 2048),
         BLOCK_SIZE=BLOCK_SIZE,
         USE_RADIX_FINAL=True,
-        num_warps=min(MAX_WARPS, NUM_WARPS),
+        num_warps=NUM_WARPS,
     )
 
 
@@ -3412,7 +3575,7 @@ def launch_persistent_topk(
         BLOCK_SIZE=BLOCK_SIZE,
         MAX_BUFFERED_ITEMS=MAX_BUFFERED_ITEMS,
         SMEM_MEDIUM_QUAD_C=SMEM_MEDIUM_QUAD_C,
-        num_warps=min(MAX_WARPS, NUM_WARPS),
+        num_warps=NUM_WARPS,
     )
 
 
@@ -3485,14 +3648,14 @@ def persistent_topk(
             max_seq_len,  # max_length
             TOPK=k,
             TOPKP=max(k, 2048),
-            BLOCK_SIZE=1024,
+            BLOCK_SIZE=THREADS_PER_BLOCK,
             VEC_SIZE=(16 if stride % 16 == 0 else (4 if stride % 4 == 0 else 1)),
             K_SAMPLE=K_SAMPLE,
             K_CAPACITY=K_CAPACITY,
             K_MIN_SAMPLED_LENGTH=sampled_min_len,
             HISTOGRAM_SIZE=4096,
             HAS_TLE=True,
-            num_warps=MIN(MAX_WARPS, 1024 // device_props.warp_size),
+            num_warps=THREADS_PER_BLOCK // device_props.warp_size,
         )
         return
 
