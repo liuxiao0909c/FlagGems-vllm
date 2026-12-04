@@ -2885,14 +2885,14 @@ def _histogram_4096_topk(
         nv_mma_shared_layout=False,
     )
     s_tie_score_ptr = tle.gpu.local_ptr(s_tie_score, (0,))
-    #s_cache = tle.gpu.alloc(
-    #    [CACHE_SIZE],
-    #    dtype=tl.uint32,
-    #    layout=None,
-    #    scope=tle.gpu.smem,
-    #    nv_mma_shared_layout=False,
-    #)
-    #s_cache_ptr = tle.gpu.local_ptr(s_cache, (0,))
+    s_cache = tle.gpu.alloc(
+        [CACHE_SIZE],
+        dtype=tl.uint32,
+        layout=None,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=False,
+    )
+    s_cache_ptr = tle.gpu.local_ptr(s_cache, (0,))
 
     tl.store(s_histogram_ptr + tl.arange(0, HIST_BINS), 0)
     tl.store(s_counter_gt_ptr + zeros, 0, mask=tl.arange(0, BLOCK_SIZE) == 0)
