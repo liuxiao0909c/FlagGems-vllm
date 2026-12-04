@@ -2942,6 +2942,8 @@ def _histogram_4096_topk(
         orig2 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 2, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
         orig3 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 3, mask=tl.arange(0, BLOCK_SIZE) < BLOCK_SIZE, other=0)
     local_sum = orig0 + orig1 + orig2 + orig3
+    tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), local_sum, mask=tl.arange(0, BLOCK_SIZE)==0)
+    return
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
