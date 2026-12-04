@@ -2931,6 +2931,8 @@ def _histogram_4096_topk(
         )
     tl.debug_barrier()
 
+    return
+
     if not NEED_REDUNDANT_MASK:
         orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE)
         orig1 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * VEC_SIZE + 1)
