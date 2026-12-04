@@ -2838,7 +2838,6 @@ def _histogram_4096_topk(
     VEC_SIZE: tl.constexpr,  # 4
     BLOCK_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,  # 8
-    buf,
 ):
     HIST_BITS: tl.constexpr = 12
     HIST_BINS: tl.constexpr = 1 << HIST_BITS  # 4096
@@ -2867,15 +2866,14 @@ def _histogram_4096_topk(
     s_equal_count_ptr = tle.gpu.local_ptr(s_scalar, (2,))
     s_counter_gt_ptr = tle.gpu.local_ptr(s_scalar, (3,))
     s_counter_eq_ptr = tle.gpu.local_ptr(s_scalar, (4,))
-    #s_histogram = tle.gpu.alloc(
-    #    [HIST_BINS],
-    #    dtype=tl.uint32,
-    #    layout=None,
-    #    scope=tle.gpu.smem,
-    #    nv_mma_shared_layout=False,
-    #)
-    #s_histogram_ptr = tle.gpu.local_ptr(s_histogram, (0,))
-    s_histogram_ptr = buf
+    s_histogram = tle.gpu.alloc(
+        [HIST_BINS],
+        dtype=tl.uint32,
+        layout=None,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=False,
+    )
+    s_histogram_ptr = tle.gpu.local_ptr(s_histogram, (0,))
     # reuse histogram
     tl.static_assert(TIE_CAPACITY <= HIST_BINS, "TIE_CAPACITY overflow")
     s_tie_idx_ptr = s_histogram_ptr
@@ -3205,7 +3203,6 @@ def _histogram_4096_topk_wrapper(
     VEC_SIZE: tl.constexpr,
     VECS_PER_THREAD: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
-    buf,
 ):
     row_id = tl.program_id(0).to(tl.int64)
     length = tl.load(seq_lens + row_id)
@@ -3213,7 +3210,6 @@ def _histogram_4096_topk_wrapper(
         # Short path
         row_input = tl.multiple_of(logits + row_id * stride, VEC_SIZE * 4)  # float-n
         row_output = output + row_id * TOPK
-        buf = buf + row_id * 4096
         _histogram_4096_topk(
             row_input,
             row_output,
@@ -3222,7 +3218,6 @@ def _histogram_4096_topk_wrapper(
             VEC_SIZE,
             BLOCK_SIZE,
             VECS_PER_THREAD,
-            buf,
         )
     else:
         # TODO: replace with non-short-path of filtered_topk_row in
@@ -3259,7 +3254,6 @@ def launch_histogram_4096_topk(
     elif stride % 2 == 0:
         vec_size = 2
 
-    buf = torch.empty([num_rows, 4096], dtype=torch.uint32, device=logits.device)
     _histogram_4096_topk_wrapper[(num_rows,)](
         logits,
         output,
@@ -3269,7 +3263,6 @@ def launch_histogram_4096_topk(
         VEC_SIZE=vec_size,
         VECS_PER_THREAD=VECS_PER_THREAD,
         BLOCK_SIZE=BLOCK_SIZE,
-        buf=buf,
         num_warps=min(MAX_WARPS, NUM_WARPS),
     )
 
