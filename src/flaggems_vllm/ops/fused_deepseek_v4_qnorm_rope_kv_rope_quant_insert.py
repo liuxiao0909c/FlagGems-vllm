@@ -67,8 +67,9 @@ def _f32_to_e4m3_bits(x):
     v = tl.where(e >= 1, (e_n << 3) | m_n, m_s)
     return (sign | v).to(tl.uint8)
 
+
 @triton.jit
-def _kv_fp8_quant(
+def _kv_fp8_quant__(
     kv_quant_blk,  # [64], fp32
     out_data_ptrs,  # [64]
     out_scale_ptr,  # scalar
@@ -99,7 +100,7 @@ def _kv_fp8_quant(
 
 
 @triton.jit
-def _kv_fp8_quant_2d(
+def _kv_fp8_quant_2d___(
     kv_quant_blk,  # [2, 32], fp32
     out_data_ptrs,  # [2, 32]
     out_scale_ptrs,  # [2, 1]
@@ -159,6 +160,25 @@ def _kv_fp8_quant_3d(
     encoded_scale = exponent + 127.0
     encoded_scale = tl.maximum(tl.minimum(encoded_scale, 255.0), 0.0)
     tl.store(out_scale_ptrs, encoded_scale.to(tl.uint8), mask=ins_ok)
+
+
+@triton.jit
+def _kv_fp8_quant_2d(
+    kv_quant_blk,  # [2, 32], fp32
+    out_data_ptrs,  # [2, 32]
+    out_scale_ptrs,  # [2, 1]
+):
+    _kv_fp8_quant_3d(kv_quant_blk, out_data_ptrs, out_scale_ptrs, True)
+
+
+@triton.jit
+def _kv_fp8_quant(
+    kv_quant_blk,  # [64], fp32
+    out_data_ptrs,  # [64]
+    out_scale_ptr,  # scalar
+):
+    _kv_fp8_quant_2d(kv_quant_blk, out_data_ptrs, out_scale_ptr[None])
+
 
 
 @triton.jit
