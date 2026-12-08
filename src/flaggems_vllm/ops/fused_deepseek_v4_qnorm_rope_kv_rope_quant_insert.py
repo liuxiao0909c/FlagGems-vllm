@@ -764,7 +764,7 @@ def _tiled_kernel(
         )
     else:
         _tiled_deepseek_v41_kv_quant(
-            rope, kv_base, block_base, pos_in_block, cache_block_size, TPP, ins_ok
+            rope, kv_base, k_cache + block_base, pos_in_block, cache_block_size, TPP, ins_ok
         )
 
 
