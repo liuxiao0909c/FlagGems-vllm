@@ -73,7 +73,7 @@ def build_inputs(binding, dtype, device):
     num_tokens_insert = num_tokens
     q_head_padded = num_heads
     block_size = 64
-    max_pos = 4096
+    max_pos = max(4096, num_tokens)
     eps = 1e-6
 
     def make_cos_sin_cache(max_pos: int, rope_dim: int, dtype, device):

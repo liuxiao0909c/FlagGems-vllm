@@ -67,7 +67,6 @@ def _f32_to_e4m3_bits(x):
     v = tl.where(e >= 1, (e_n << 3) | m_n, m_s)
     return (sign | v).to(tl.uint8)
 
-
 @triton.jit
 def _kv_fp8_quant(
     kv_quant_blk,  # [64], fp32
@@ -587,7 +586,7 @@ def _tiled_kernel(
                 q_out
                 + tok[:, None, None] * q_head_padded * HEAD_DIM
                 + (lane_offs[None, :, None] * q_head_padded + slot_idx) * ELEMS_PER_LANE
-                + off[None, None, :],
+                + elem_offs[None, None, :],
                 0,
                 mask=tok_ok[:, None, None],
             )
@@ -620,7 +619,7 @@ def _tiled_kernel(
                 + (tok[:, None] * q_head_padded + slot_idx) * HEAD_DIM
                 + off[None, :],
                 q_blk.to(tl.bfloat16),
-                mask=tok_ok[:, None] & (off[None, :] < NOPE_DIM),
+                mask=tok_ok[:, None] & (True if not apply_q_rope else (off[None, :] < NOPE_DIM)),
             )
         else:
             new_lane_offs = (slot_idx * WARP_SIZE + lane_offs) // num_heads
