@@ -2866,6 +2866,47 @@ def _histogram_4096_scatter(
 ):
     bins = _extract_coarse_bin_N(vecs0, HIST_BITS)
     gt_mask = mask & (bins > thr_bin)
+    eq_mask = mask & (bins == thr_bin)
+    pos_inc_ptr = tl.where(gt_mask, s_counter_gt_ptr, s_counter_eq_ptr)
+    pos_inc_mask = gt_mask | eq_mask
+    pos = tl.atomic_add(
+        pos_inc_ptr,
+        1,
+        mask=pos_inc_mask,
+        sem="relaxed",
+        scope="cta",
+    )
+    if not need_tie:
+        combined_out_ptr = tl.where(gt_mask, out_ptr, out_ptr + num_above)
+        store_mask = gt_mask | (eq_mask & ((num_above + pos) < TOPK))
+        tl.store(
+            combined_out_ptr + pos,
+            row_offs,
+            mask=store_mask,
+        )
+    else:
+        tl.store(
+            out_ptr + pos,
+            row_offs,
+            mask=gt_mask,
+        )
+        tl.store(
+            s_tie_idx_ptr + pos,
+            row_offs,
+            mask=eq_mask & (pos < TOPK),
+        )
+        tl.store(
+            s_tie_score_ptr + pos,
+            vecs0,
+            mask=eq_mask & (pos < TOPK),
+        )
+    return
+
+    #return 0.020015
+    bins = _extract_coarse_bin_N(vecs0, HIST_BITS)
+    #tl.store(s_tie_idx_ptr + zeros, bins, mask=tl.arange(0, 1024)==0); return #0.021458
+    gt_mask = mask & (bins > thr_bin)
+    #tl.store(out_ptr + tl.arange(0, 1024), row_offs, mask=gt_mask); return #0.023181
     gt_pos = tl.atomic_add(
         s_counter_gt_ptr + zeros,
         1,
@@ -2873,11 +2914,14 @@ def _histogram_4096_scatter(
         sem="relaxed",
         scope="cta",
     )
+    #tl.store(out_ptr + tl.arange(0, 1024), gt_pos, mask=gt_mask); return # 0.028018
+    #tl.store(out_ptr + tl.arange(0, 1024), row_offs, mask=gt_mask); return # 0.024168
     tl.store(
         out_ptr + gt_pos,
         row_offs,
         mask=gt_mask,
     )
+    #return #0.027996
     eq_mask = mask & (bins == thr_bin)
     eq_pos = tl.atomic_add(
         s_counter_eq_ptr + zeros,
@@ -2982,6 +3026,7 @@ def _histogram_4096_topk(
     tl.store(s_counter_gt_ptr + zeros, 0, mask=tl.arange(0, BLOCK_SIZE) == 0)
     tl.store(s_counter_eq_ptr + zeros, 0, mask=tl.arange(0, BLOCK_SIZE) == 0)
     tl.debug_barrier()
+    #return 0.004182
 
     vec_cnt = length // LOAD_SIZE
     tail_cnt = (length - vec_cnt * LOAD_SIZE + (BLOCK_SIZE - 1)) // BLOCK_SIZE
@@ -3014,6 +3059,7 @@ def _histogram_4096_topk(
             scope="cta",
         )
     tl.debug_barrier()
+    #return #0.008863
 
     if not NEED_REDUNDANT_MASK:
         orig0 = tl.load(s_histogram_ptr + tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD)
@@ -3042,15 +3088,18 @@ def _histogram_4096_topk(
             other=0,
         )
     local_sum = orig0 + orig1 + orig2 + orig3
+    #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), local_sum, mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.009505
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
     warp_inc = tl.cumsum(
         local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
     )
+    #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), warp_inc.reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.010484
     warps = tl.arange(0, NUM_WARPS)
     lanes = tl.arange(0, WARP_SIZE)
     val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
     prefix = tl.sum(val, axis=-1)
     prefix = (prefix[:, None] + warp_inc).reshape(BLOCK_SIZE) - local_sum
+    #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), prefix, mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.015981
     # find threshold - scan 4 bins, accumulate prefix
     prefix += orig0
     above = length - prefix
@@ -3058,18 +3107,21 @@ def _histogram_4096_topk(
     tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig0, mask)
+    #return #0.016836
     prefix += orig1
     above = length - prefix
     mask = (above < TOPK) & (above + orig1 >= TOPK)
     tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 1, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig1, mask)
+    #return # 0.017588
     prefix += orig2
     above = length - prefix
     mask = (above < TOPK) & (above + orig2 >= TOPK)
     tl.store(s_bin_ptr + zeros, tl.arange(0, BLOCK_SIZE) * BINS_PER_THREAD + 2, mask)
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig2, mask)
+    #return #0.018317
     prefix += orig3
     above = length - prefix
     mask = (above < TOPK) & (above + orig3 >= TOPK)
@@ -3077,12 +3129,14 @@ def _histogram_4096_topk(
     tl.store(s_above_count_ptr + zeros, above, mask)
     tl.store(s_equal_count_ptr + zeros, orig3, mask)
     tl.debug_barrier()
+    #return #0.019144
 
     thr_bin = tl.load(s_bin_ptr)
     num_above = tl.load(s_above_count_ptr)
     num_equal = tl.load(s_equal_count_ptr)
     need_tie = num_equal + num_above > TOPK
     if not (need_tie & (num_equal > TOPK)):
+        #return 0.020017
         for i in range(vec_cnt):
             vec_offs = LOAD_SIZE * i + tl.arange(0, LOAD_SIZE)
             x = tl.load(s_cache_ptr + vec_offs).to(tl.float32, bitcast=True)
@@ -3126,6 +3180,7 @@ def _histogram_4096_topk(
                 TOPK,
             )
 
+        #return #0.032106
         if not need_tie:
             return
         tl.debug_barrier()
