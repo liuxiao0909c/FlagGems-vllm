@@ -28,6 +28,7 @@ SMEM_MASK_LOAD_ISSUE = tl.constexpr(False)
 CROSS_CTA_SYNC_ISSUE = tl.constexpr(False)
 BARRIER_SPIN_LIMIT = tl.constexpr(1 << 30)
 TUNE_FOR_METAX = tl.constexpr(False)
+TUNE_FOR_THEAD = tl.constexpr(False)
 
 if runtime.device.vendor_name == "metax":
     SUPPORT_TLE_CUMSUM = tl.constexpr(False)
@@ -40,6 +41,8 @@ if runtime.device.vendor_name == "metax":
     # refer to https://github.com/flagos-ai/FlagTree/issues/1051
     CROSS_CTA_SYNC_ISSUE = tl.constexpr(True)
     TUNE_FOR_METAX = tl.constexpr(True)
+elif runtime.device.vendor_name == "thead":
+    TUNE_FOR_THEAD = tl.constexpr(True)
 
 
 if has_triton_tle(3, 6, 0):
@@ -2876,6 +2879,9 @@ def _histogram_4096_scatter(
         sem="relaxed",
         scope="cta",
     )
+    if TUNE_FOR_THEAD: 
+        # redundant barrier achives better performance on the backen thead
+        tl.debug_barrier()
     if not need_tie:
         combined_out_ptr = tl.where(gt_mask, out_ptr, out_ptr + num_above)
         store_mask = gt_mask | (eq_mask & ((num_above + pos) < TOPK))
