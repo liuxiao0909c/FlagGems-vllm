@@ -3094,18 +3094,42 @@ def _histogram_4096_topk(
             other=0,
         )
     local_sum = orig0 + orig1 + orig2 + orig3
+    tl.debug_barrier()
     #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), local_sum, mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.009505
     warp_sum = tl.sum(local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1)
-    warp_inc = tl.cumsum(
-        local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
-    )
+    #warp_inc = tl.cumsum(
+    #    local_sum.reshape(NUM_WARPS, WARP_SIZE), axis=-1, reverse=False
+    #)
     #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), warp_inc.reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.010484
     warps = tl.arange(0, NUM_WARPS)
     lanes = tl.arange(0, WARP_SIZE)
+    tl.debug_barrier()
     val = tl.where(lanes[None, :] < warps[:, None], warp_sum[None, :], 0)
-    prefix = tl.sum(val, axis=-1)
+    tl.debug_barrier()
+    # tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), (warp_inc + warp_sum[:, None].broadcast_to(NUM_WARPS, WARP_SIZE)).reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.010483
+    #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), (val + warp_inc).reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.015389
+    tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), val.reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) == 0); return #
+
+    #warp_inc_sum = tl.cumsum(warp_sum, axis=-1, reverse=False)
+    #warp_exc_sum = warp_inc_sum - warp_sum
+    #prefix = warp_exc_sum # 0.016935
+
+    #tl.static_assert(NUM_WARPS == WARP_SIZE)
+    #tmp1 = warp_sum[None, :].broadcast_to(NUM_WARPS, WARP_SIZE)
+    #tmp2 = tl.cumsum(tmp1, axis=-1, reverse=False)
+    #tmp3 = tmp2 - tmp1
+    #tl.debug_barrier()
+    #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), tmp3.reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) < NUM_WARPS)
+    #tl.debug_barrier()
+    #prefix = tl.load(s_histogram_ptr + tl.arange(0, NUM_WARPS)[:, None]).broadcast_to(NUM_WARPS, WARP_SIZE)
+    #prefix = (prefix + warp_inc).reshape(BLOCK_SIZE) - local_sum  # 0.017088
+    prefix = tl.sum(val, axis=-1)  # 0.01598
+    tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), prefix[:, None].broadcast_to(NUM_WARPS, WARP_SIZE).reshape(BLOCK_SIZE), mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.015193
+    #prefix = warp_sum # 0.010517
+    #prefix = tl.full([NUM_WARPS], 1024, dtype=tl.uint32) # 0.010503
+    #prefix = warp_sum #tl.full([NUM_WARPS], 1024, dtype=tl.uint32) #tl.sum(val, axis=-1)
     prefix = (prefix[:, None] + warp_inc).reshape(BLOCK_SIZE) - local_sum
-    #tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), prefix, mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.015981
+    tl.store(s_histogram_ptr + tl.arange(0, BLOCK_SIZE), prefix, mask=tl.arange(0, BLOCK_SIZE) == 0); return # 0.015981
     # find threshold - scan 4 bins, accumulate prefix
     prefix += orig0
     above = length - prefix
