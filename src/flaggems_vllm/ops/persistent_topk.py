@@ -2512,6 +2512,202 @@ def _per_row_cta_topk_wrapper(
     )
 
 
+@triton.jit
+def _row_bin(x, BITS: tl.constexpr):
+    # Budget one sign and three exponent bits, saturating the tails.
+    # Bias by 2**-5 (FP32 exponent field 122) to separate values near zero.
+    # Only the coarse pass uses this transform. Refine with the original bits.
+    bits = x.to(tl.uint32, bitcast=True)
+    biased = (tl.abs(x) + 0.03125).to(tl.uint32, bitcast=True)
+    half: tl.constexpr = 1 << (BITS - 1)
+    mag = ((biased & 0x7FFFFFFF) >> (27 - BITS)).to(tl.int32)
+    mag = tl.minimum(mag - (122 << (BITS - 4)), half - 1)
+    return tl.where(bits >= 0x80000000, half - 1 - mag, half + mag)
+
+
+@triton.jit
+def _row_cutoff(h, meta, total, remaining, BINS: tl.constexpr):
+    bins = tl.arange(0, BINS)
+    count = tl.load(h + bins)
+    above = total - tl.cumsum(count, 0)
+    match = (above < remaining) & (above + count >= remaining)
+    z = tl.full([BINS], 0, tl.int32)
+    tl.store(meta + z, bins, match)
+    tl.store(meta + 1 + z, above, match)
+    tl.store(meta + 2 + z, count, match)
+    tl.debug_barrier()
+    return tl.load(meta), tl.load(meta + 1), tl.load(meta + 2)
+
+
+@triton.jit
+def _row_radix_select(src, dst, n, h, meta, K: tl.constexpr, TILE: tl.constexpr):
+    # Refine an oversized cutoff by selecting one byte at a time.
+    prefix = tl.full((), 0, tl.uint32)
+    mask = tl.full((), 0, tl.uint32)
+    remaining = K
+    total = n
+    digit = tl.arange(0, 256)
+    for step in range(4):
+        shift = 24 - 8 * step
+        tl.store(h + digit, 0)
+        tl.debug_barrier()
+        for base in range(0, n, TILE):
+            i = base + tl.arange(0, TILE)
+            key = _convert_to_uint32_v2(tl.load(src + i, i < n, 0.0))
+            b = ((key >> shift) & 255).to(tl.int32)
+            active = ((key & mask) == prefix) & (i < n)
+            tl.atomic_add(h + b, 1, mask=active, sem="relaxed", scope="cta")
+        tl.debug_barrier()
+        selected, skipped, total = _row_cutoff(h, meta, total, remaining, 256)
+        prefix |= selected.to(tl.uint32) << shift
+        mask |= tl.full((), 255, tl.uint32) << shift
+        remaining -= skipped
+        tl.debug_barrier()
+    front = 0
+    tied = K - remaining
+    for base in range(0, n, TILE):
+        i = base + tl.arange(0, TILE)
+        key = _convert_to_uint32_v2(tl.load(src + i, i < n, 0.0))
+        gt = ((key > prefix) & (i < n)).to(tl.int32)
+        eq = ((key == prefix) & (i < n)).to(tl.int32)
+        pos = front + tl.cumsum(gt, 0) - 1
+        tie_pos = tied + tl.cumsum(eq, 0) - 1
+        tl.store(dst + pos, i, gt != 0)
+        tl.store(dst + tie_pos, i, (eq != 0) & (tie_pos < K))
+        front += tl.sum(gt, 0)
+        tied += tl.sum(eq, 0)
+
+
+@triton.jit
+def _row_topk_kernel(
+    logits,
+    lengths,
+    output,
+    stride,
+    out_stride,
+    K: tl.constexpr,
+    TILE: tl.constexpr,
+    BITS: tl.constexpr,
+):
+    row = tl.program_id(0)
+    n = tl.load(lengths + row)
+    src = logits + row.to(tl.int64) * stride
+    dst = output + row.to(tl.int64) * out_stride
+    if n <= K:
+        i = tl.arange(0, K)
+        tl.store(dst + i, tl.where(i < n, i, -1))
+        return
+
+    BINS: tl.constexpr = 1 << BITS
+    CAP: tl.constexpr = 32
+    hist = tle.gpu.alloc(
+        [BINS],
+        dtype=tl.int32,
+        layout=None,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=False,
+    )
+    # Scratch holds three cutoff scalars, then 32 indices and 32 FP32 keys
+    # at offsets 32 and 64, respectively.
+    scratch = tle.gpu.alloc(
+        [128],
+        dtype=tl.int32,
+        layout=None,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=False,
+    )
+    h = tle.gpu.local_ptr(hist, (0,))
+    meta = tle.gpu.local_ptr(scratch, (0,))
+    bins = tl.arange(0, BINS)
+    tl.store(h + bins, 0)
+    tl.debug_barrier()
+    for base in range(0, n, TILE):
+        i = base + tl.arange(0, TILE)
+        x = tl.load(src + i, i < n, 0.0)
+        b = _row_bin(x, BITS)
+        tl.atomic_add(h + b, 1, mask=i < n, sem="relaxed", scope="cta")
+    tl.debug_barrier()
+
+    cutoff, start, size = _row_cutoff(h, meta, n, K, BINS)
+
+    if size > CAP:
+        _row_radix_select(src, dst, n, h, meta, K, TILE)
+        return
+
+    # Pack both counts into one scan. At most K winners and CAP candidates
+    # are counted across the entire row, so neither field can overflow.
+    front = 0
+    tied = 0
+    for base in range(0, n, TILE):
+        i = base + tl.arange(0, TILE)
+        x = tl.load(src + i, i < n, 0.0)
+        b = _row_bin(x, BITS)
+        gt = (i < n) & (b > cutoff)
+        tie = (i < n) & (b == cutoff)
+        flags = gt.to(tl.int32) + (tie.to(tl.int32) << 16)
+        scan = tl.cumsum(flags, 0)
+        pos = front + (scan & 65535) - 1
+        slot = tied + (scan >> 16) - 1
+        tl.store(dst + pos, i, gt)
+        tl.store(meta + 32 + slot, i, tie)
+        tl.store(meta + 64 + slot, x.to(tl.int32, bitcast=True), tie)
+        inc = tl.sum(flags, 0)
+        front += inc & 65535
+        tied += inc >> 16
+    tl.debug_barrier()
+
+    t = tl.arange(0, CAP)
+    ids = tl.load(meta + 32 + t, t < size, 0)
+    scores = tl.load(meta + 64 + t, t < size, 0).to(tl.float32, bitcast=True)
+    keys = _convert_to_uint32_v2(scores)
+    better = (keys[:, None] > keys[None, :]) | (
+        (keys[:, None] == keys[None, :]) & (ids[:, None] < ids[None, :])
+    )
+    rank = tl.sum((better & (t[:, None] < size)).to(tl.int32), 0)
+    tl.store(dst + start + rank, ids, (t < size) & (start + rank < K))
+
+
+def launch_row_topk(
+    logits: torch.Tensor,
+    seq_lens: torch.Tensor,
+    output: torch.Tensor,
+    k: int = 512,
+    max_seq_len: int | None = None,
+) -> bool:
+    num_rows = logits.size(0)
+    if num_rows == 0:
+        return True
+    # One CTA per row avoids workspace initialization and cross-CTA
+    # barriers. Read lengths on device so graph replay can change them.
+    if (
+        k == 512
+        and max_seq_len <= 65536
+        and logits.stride(1) == 1
+        and output.stride(1) == 1
+    ):
+        device = logits.device
+        device_props = torch.cuda.get_device_properties(device.index)
+        if num_rows <= 8 and max_seq_len > 8192:
+            tile, warps, bits = 4096, 512 // device_props.warp_size, 12
+        elif num_rows <= 128:
+            tile, warps, bits = 2048, 512 // device_props.warp_size, 10
+        else:
+            tile, warps, bits = 1024, 256 // device_props.warp_size, 10
+        _row_topk_kernel[(num_rows,)](
+            logits,
+            seq_lens,
+            output,
+            logits.stride(0),
+            output.stride(0),
+            k,
+            tile,
+            bits,
+            num_warps=warps,
+        )
+        return True
+    return False
+
+
 def persistent_topk(
     logits: torch.Tensor,
     lengths: torch.Tensor,
@@ -2559,6 +2755,9 @@ def persistent_topk(
     ), f"persistent_topk supports k=512, k=1024, or k=2048, got k={k}"
     actual_max = max_seq_len if max_seq_len is not None else logits.shape[1]
     max_seq_len = min(logits.shape[1], actual_max)
+
+    if launch_row_topk(logits, seq_lens, output, k, max_seq_len):
+        return
 
     device = logits.device
     device_props = torch.cuda.get_device_properties(device.index)

@@ -2783,6 +2783,10 @@ def persistent_topk(
     actual_max = max_seq_len if max_seq_len is not None else logits.shape[1]
     max_seq_len = min(logits.shape[1], actual_max)
 
+    from flaggems_vllm.ops.persistent_topk import launch_row_topk
+    if launch_row_topk(logits, seq_lens, output, k, max_seq_len):
+        return
+
     # per-row (per_row_cta) vs cooperative dispatch, cost-model driven (C550, k=512):
     #   - max_seq_len <= 32768: per-row wins for all row counts (measured:
     #     per-row 0.043-0.052ms vs cooperative 0.078-0.105ms);

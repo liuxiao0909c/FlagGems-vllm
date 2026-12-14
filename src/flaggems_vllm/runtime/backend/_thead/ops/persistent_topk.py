@@ -2254,6 +2254,10 @@ def persistent_topk(
     actual_max = max_seq_len if max_seq_len is not None else logits.shape[1]
     max_seq_len = min(logits.shape[1], actual_max)
 
+    from flaggems_vllm.ops.persistent_topk import launch_row_topk
+    if launch_row_topk(logits, seq_lens, output, k, max_seq_len):
+        return
+ 
     # PPU routing: persistent kernel (multi-CTA cooperative radix + decode/
     # medium single-CTA) for num_rows <= 32, per-row single-CTA kernel
     # (per_row_cta path) for num_rows > 32 — matching the generic
